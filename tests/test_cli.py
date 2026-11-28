@@ -9,11 +9,27 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import helpers
 from helpers import make_cfg, make_info
 
 from vcompress import caps, cli, power, proc, resources, scratch
 from vcompress.logfmt import em
 from vcompress.results import ResultStore
+
+
+def _fake_media_tools(test):
+    """让 cli.main 的调度/早退用例不依赖宿主机的 ffmpeg。
+
+    CI 的 3.11 任务故意不装 ffmpeg（集成测试才装），真去探测会直接
+    EXIT_USAGE。这里固定成一套完整构建，结果不再由环境决定。
+    """
+    test.addCleanup(mock.patch.object(
+        cli.probe, "Tools", lambda _cfg: helpers.FakeTools()).start)
+    test.addCleanup(mock.patch.object(
+        cli.Caps, "probe",
+        return_value=caps.Caps(
+            encoders=frozenset({"libsvtav1", "libx264", "libopus"}),
+            filters=frozenset({"libvmaf", "scale"}))).start)
 
 
 class ParserTests(unittest.TestCase):
@@ -282,8 +298,9 @@ class MainEarlyExitTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.saved = logging.getLogger().handlers[:]
-        # cli.main 会按真实 ffmpeg 打开多线程 VMAF，别漏给后面的测试
+        # resources 是模块级状态，跑完恢复默认，别漏给后面的测试
         self.addCleanup(resources.configure, 0, False)
+        _fake_media_tools(self)
 
     def tearDown(self):
         root = logging.getLogger()
@@ -395,8 +412,9 @@ class MainShutdownTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.saved = logging.getLogger().handlers[:]
-        # cli.main 会按真实 ffmpeg 打开多线程 VMAF，别漏给后面的测试
+        # resources 是模块级状态，跑完恢复默认，别漏给后面的测试
         self.addCleanup(resources.configure, 0, False)
+        _fake_media_tools(self)
         self.cfg_path = self.root / "config.toml"
         (self.root / "clip.mp4").write_bytes(b"x" * (30 * 1024 * 1024))
         self.commands = []

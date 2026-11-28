@@ -50,6 +50,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
 
+      # 只在 3.15 上装 ffmpeg：3.11 专门验证单元测试不依赖它。
       # 发行版 ffmpeg 没有 libvmaf，相关用例会自动跳过；编码/探测等集成测试照常跑
       - name: Install ffmpeg
         if: matrix.python-version == '3.15'
