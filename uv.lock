@@ -40,9 +40,7 @@ wheels = [
 name = "vcompress"
 version = "1.0.0"
 source = { editable = "." }
-
-[package.optional-dependencies]
-recycle = [
+dependencies = [
     { name = "send2trash" },
 ]
 
@@ -52,8 +50,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "send2trash", marker = "extra == 'recycle'", specifier = ">=1.8.2" }]
-provides-extras = ["recycle"]
+requires-dist = [{ name = "send2trash", specifier = ">=1.8.2" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "ruff", specifier = ">=0.17" }]

@@ -6,7 +6,6 @@
 
 ```bash
 uv sync                 # 创建 .venv，安装项目和 dev 依赖（ruff）
-uv sync --all-extras    # 连可选的 Send2Trash（--recycle）一起装
 ```
 
 `uv sync` 默认以 **editable** 模式安装本项目：`vcompress/` 下的源码改完即生效，`uv run vcompress ...` 不需要重装。

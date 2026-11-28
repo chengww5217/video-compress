@@ -24,16 +24,12 @@ classifiers = [
     "Programming Language :: Python :: 3.15",
     "Topic :: Multimedia :: Video",
 ]
-dependencies = []
+dependencies = ["Send2Trash>=1.8.2"]
 
 [project.urls]
 Homepage = "https://github.com/chengww5217/video-compress"
 Repository = "https://github.com/chengww5217/video-compress"
 Issues = "https://github.com/chengww5217/video-compress/issues"
-
-[project.optional-dependencies]
-# 只有 --recycle（删除进回收站）需要；缺失时会退化为直接删除并告警
-recycle = ["Send2Trash>=1.8.2"]
 
 [project.scripts]
 vcompress = "vcompress.cli:main"

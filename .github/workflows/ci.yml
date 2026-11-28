@@ -59,7 +59,7 @@ jobs:
       - name: Install dependencies
         run: |
           uv python install
-          uv sync --locked --all-extras
+          uv sync --locked
 
       - name: Show ffmpeg version
         run: ffmpeg -version | head -n 1 || echo "ffmpeg not found"

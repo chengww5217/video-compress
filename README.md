@@ -13,8 +13,7 @@
 ```bash
 git clone https://github.com/chengww5217/video-compress.git
 cd video-compress
-uv tool install ".[recycle]"   # 不需要回收站：uv tool install .
-# 没有 uv：pip install ".[recycle]"
+uv tool install .   # 没有 uv：pip install .
 ```
 
 提示找不到 `vcompress` 时执行 `uv tool update-shell` 并重开终端。

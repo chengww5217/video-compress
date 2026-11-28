@@ -11,6 +11,8 @@ import shutil
 import threading
 from pathlib import Path
 
+from send2trash import send2trash
+
 from .logfmt import em
 
 log = logging.getLogger("vcompress")
@@ -296,10 +298,4 @@ def delete_original(path: Path, recycle: bool) -> None:
 
 
 def trash(path: Path) -> None:
-    try:
-        from send2trash import send2trash
-    except ImportError:
-        log.warning("没装 send2trash，改为直接永久删除")
-        path.unlink()
-        return
     send2trash(str(path))

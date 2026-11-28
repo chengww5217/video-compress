@@ -5,9 +5,8 @@
 | 组件 | 要求 | 说明 |
 |---|---|---|
 | 操作系统 | Windows / macOS / Linux | 主要在 Windows 与 macOS 上使用 |
-| Python | ≥ 3.11 | 仅用标准库（需内置 `tomllib`） |
+| Python | ≥ 3.11 | 需内置 `tomllib`；回收站模式依赖 Send2Trash（随包安装） |
 | ffmpeg / ffprobe | 至少含所选编码器：`libsvtav1`（默认）或 `libx265` | **强烈建议带 `libvmaf`**：整套策略（自适应 CRF、画质闸门）都建立在它上面，没有它就只能用固定 CRF 且校验少一道。`libx264` 用来抽无损样本片段，没有会退回 ffv1，只是临时文件更大 |
-| Send2Trash（可选） | 安装时带上 `.[recycle]` extra（见下文） | 使用 `--recycle` 回收站模式时需要；未安装时会退化为直接删除 |
 
 启动时会自检一次 ffmpeg 构建能力：选定的视频编码器不存在就直接退出、不动任何文件；缺 `libvmaf`/`libx264`/`libopus` 只告警并说明会退化成什么行为。
 
@@ -53,8 +52,7 @@ ffmpeg -hide_banner -filters | findstr libvmaf
 ```bash
 git clone https://github.com/chengww5217/video-compress.git
 cd video-compress
-uv tool install ".[recycle]"   # 不需要回收站：uv tool install .
-# 没有 uv：pip install ".[recycle]"
+uv tool install .   # 没有 uv：pip install .
 ```
 
 提示找不到 `vcompress` 时执行 `uv tool update-shell` 并重开终端。
