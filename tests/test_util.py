@@ -1,11 +1,18 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import unittest
 
-from vcompress.util import (SIZE_UNITS, fmt_hms, fmt_size, fmt_size_change,
-                            to_float, to_int)
+from vcompress.util import (
+    SIZE_UNITS,
+    fmt_hms,
+    fmt_size,
+    fmt_size_change,
+    to_float,
+    to_int,
+)
 
 
 class ToIntTests(unittest.TestCase):

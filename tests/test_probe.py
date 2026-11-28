@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import json
@@ -8,11 +9,19 @@ from unittest import mock
 
 import helpers
 from helpers import make_cfg, make_info
+
 from vcompress import probe
-from vcompress.probe import (_color_tag, _detect_vfr, _hdr_markers,
-                             _parse_fps, _rate_plan_from_durations,
-                             _rate_string, _rotation, _stream_bitrate,
-                             should_skip)
+from vcompress.probe import (
+    _color_tag,
+    _detect_vfr,
+    _hdr_markers,
+    _parse_fps,
+    _rate_plan_from_durations,
+    _rate_string,
+    _rotation,
+    _stream_bitrate,
+    should_skip,
+)
 from vcompress.util import to_int as _to_int
 
 

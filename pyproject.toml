@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,8 +8,28 @@ version = "1.0.0"
 description = "ffmpeg-based batch video compressor that only deletes originals after verification"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "chengww", email = "chengww5217@163.com" }]
+keywords = ["ffmpeg", "video", "compression", "av1", "x265", "vmaf"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Multimedia :: Video",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/chengww5217/video-compress"
+Repository = "https://github.com/chengww5217/video-compress"
+Issues = "https://github.com/chengww5217/video-compress/issues"
 
 [project.optional-dependencies]
 # 只有 --recycle（删除进回收站）需要；缺失时会退化为直接删除并告警
@@ -18,8 +38,25 @@ recycle = ["Send2Trash>=1.8.2"]
 [project.scripts]
 vcompress = "vcompress.cli:main"
 
+[dependency-groups]
+dev = ["ruff>=0.17"]
+
+[tool.uv]
+default-groups = ["dev"]
+
 [tool.setuptools]
 packages = ["vcompress"]
 
 [tool.setuptools.package-data]
 vcompress = []
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# 先改 sys.path，再导入项目模块
+"tests/helpers.py" = ["E402"]

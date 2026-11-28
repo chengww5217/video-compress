@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import copy
@@ -9,6 +10,7 @@ import unittest
 
 import helpers
 from helpers import make_cfg, make_info
+
 from vcompress import config, probe
 
 

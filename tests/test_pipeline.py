@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import logging
@@ -10,6 +11,7 @@ from unittest import mock
 
 import helpers
 from helpers import make_cfg, make_info
+
 from vcompress import adaptive, caps, encode, files, pipeline, proc, verify
 from vcompress.pipeline import RunContext, RunStats
 from vcompress.results import ResultStore

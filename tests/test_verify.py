@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import logging
@@ -9,14 +10,13 @@ import time
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 import helpers
 from helpers import make_cfg, make_info
-from unittest import mock
 
 from vcompress import encode, proc, resources, verify, vmaf
-from vcompress.verify import (check_basic, check_color, check_size,
-                             count_decode_errors)
+from vcompress.verify import check_basic, check_color, check_size, count_decode_errors
 
 
 class CheckColorTests(unittest.TestCase):

@@ -8,8 +8,19 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import (config, encode, files, logfmt, pipeline, power, probe, proc,
-               resources, results, scratch)
+from . import (
+    config,
+    encode,
+    files,
+    logfmt,
+    pipeline,
+    power,
+    probe,
+    proc,
+    resources,
+    results,
+    scratch,
+)
 from .caps import Caps
 from .logfmt import em
 from .pipeline import RunContext, RunStats

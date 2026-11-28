@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.10"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.15"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          uv python install
+          uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.15"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      # 发行版 ffmpeg 没有 libvmaf，相关用例会自动跳过；编码/探测等集成测试照常跑
+      - name: Install ffmpeg
+        if: matrix.python-version == '3.15'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install dependencies
+        run: |
+          uv python install
+          uv sync --locked --all-extras
+
+      - name: Show ffmpeg version
+        run: ffmpeg -version | head -n 1 || echo "ffmpeg not found"
+
+      - name: Run tests
+        run: uv run python -m unittest discover -s tests -v

@@ -1,5 +1,9 @@
 # video-compress
 
+[![CI](https://github.com/chengww5217/video-compress/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/chengww5217/video-compress/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.15-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 基于 ffmpeg 的批量视频压缩工具。目标：**视觉无损**前提下尽可能压缩体积，压缩校验通过后才删除原文件，并通过元数据标记与码率阈值防止重复压缩。
 
 **边界：只换编码，不动画面**——不裁黑边、不缩放、不主动改帧率、不修片源；VFR 片源按主帧率做 CFR，默认最多丢弃 5% 的高帧（可配置为 0）。唯一画面级改动是位深提到 10-bit 和必要时的色度降级，详情见 [架构说明](docs/architecture.md#边界只换编码不动画面)。
@@ -20,7 +24,8 @@ python -m vcompress D:\videos --delete-original
 也可以装成命令用：
 
 ```bash
-pip install .              # 或 pip install ".[recycle]"
+uv tool install .         # 或 uv tool install ".[recycle]"
+# 没有 uv 时：pip install .  /  pip install ".[recycle]"
 vcompress ~/videos --dry-run
 ```
 
@@ -65,6 +70,18 @@ vcompress ~/videos --dry-run
 
 详见 [架构与工作原理](docs/architecture.md)。
 
+## 开发
+
+环境和依赖由 [uv](https://docs.astral.sh/uv/) 管理，仓库提交了 `uv.lock`：
+
+```bash
+uv sync                                             # 安装项目与开发依赖
+uv run ruff check .                                 # lint
+uv run python -m unittest discover -s tests -v      # 单元 + 集成测试
+```
+
+CI 会在 push / PR 时跑 lint 和 Python 3.11 / 3.15 的测试。详见 [开发与测试](docs/development.md)。
+
 ## 文档导航
 
 | 文档 | 内容 |
@@ -79,7 +96,10 @@ vcompress ~/videos --dry-run
 
 ```
 video-compress/
+├── .github/workflows/   # CI：lint + 测试
 ├── config.toml          # 配置覆盖层（可选，默认值在 config.py 里）
+├── pyproject.toml       # 打包、入口、ruff 与 uv 配置
+├── uv.lock              # 依赖锁定
 ├── vcompress/           # 源码（入口、CLI、配置、流水线、编码、校验等）
 ├── tests/               # unittest 测试（含真实 ffmpeg 端到端）
 └── docs/                # 文档

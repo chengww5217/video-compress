@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import errno
@@ -10,11 +11,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import helpers
 from vcompress import files
-from vcompress.files import (OutputRegistry, clean_stale_tmp, gather_files,
-                             keep_failed_output, move_file, output_name,
-                             resolve_final_path, tmp_path)
+from vcompress.files import (
+    OutputRegistry,
+    clean_stale_tmp,
+    gather_files,
+    keep_failed_output,
+    move_file,
+    output_name,
+    resolve_final_path,
+    tmp_path,
+)
 
 
 class OutputNameTests(unittest.TestCase):

@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import json
@@ -7,8 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import helpers
 from helpers import make_info
+
 from vcompress import results
 from vcompress.results import ResultStore
 

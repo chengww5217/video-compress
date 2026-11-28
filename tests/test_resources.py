@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from unittest import mock
 
 import helpers  # noqa: F401 - 把项目根目录放进 sys.path
+
 from vcompress import resources
 
 GIB = 1024 ** 3

@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import adaptive, caps, encode, files, probe, proc, remux, tracks, vmaf, verify
+from . import adaptive, caps, encode, files, probe, proc, remux, tracks, verify, vmaf
 from .caps import Caps
 from .logfmt import em
 from .progress import ProgressPrinter

@@ -1,14 +1,35 @@
 # 开发与测试
 
+## 环境准备
+
+依赖和虚拟环境由 [uv](https://docs.astral.sh/uv/) 管理，`uv.lock` 与 `.python-version` 都已提交：
+
+```bash
+uv sync                 # 创建 .venv，安装项目和 dev 依赖（ruff）
+uv sync --all-extras    # 连可选的 Send2Trash（--recycle）一起装
+```
+
+需要 Python ≥ 3.11；开发环境默认用 `.python-version` 里的 3.15，uv 会按需下载。
+
+## 运行 lint
+
+```bash
+uv run ruff check .
+```
+
+规则配置在 `pyproject.toml` 的 `[tool.ruff]`。
+
 ## 运行全部测试
 
 ```bash
 # 单元测试无需 ffmpeg；集成测试缺 ffmpeg 时自动跳过
-python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 
 # 只跑集成测试
-python -m unittest tests.test_integration -v
+uv run python -m unittest tests.test_integration -v
 ```
+
+CI（`.github/workflows/ci.yml`）在 push / PR 时跑 lint，并在 Python 3.11 与 3.15 上跑测试；3.15 任务会装发行版 ffmpeg，没有 libvmaf 的相关用例自动跳过。
 
 ## 模块职责
 

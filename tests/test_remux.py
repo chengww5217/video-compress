@@ -1,18 +1,19 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import shlex
 import tempfile
 import unittest
-import shlex
 from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
 import helpers
 from helpers import make_cfg, make_info
-from vcompress import (adaptive, caps, encode, files, pipeline, proc, remux,
-                       verify)
+
+from vcompress import adaptive, caps, encode, files, pipeline, proc, remux, verify
 from vcompress.pipeline import RunContext, RunStats
 from vcompress.results import ResultStore
 
@@ -406,8 +407,6 @@ class GopRemuxTests(RemuxPipelineTestCase):
 
     def test_search_failure_does_not_fall_back_to_fixed_crf(self):
         ctx = self.ctx()
-        out_info = make_info(path=self.tmp_file(), video_codec="av1",
-                             size=len(self.encoded), duration=600.0)
         with mock.patch.object(pipeline.probe, "probe",
                                return_value=self.info), \
                 mock.patch.object(pipeline.remux, "keyframe_timestamps",

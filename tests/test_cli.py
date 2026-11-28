@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import logging
@@ -8,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import helpers
 from helpers import make_cfg, make_info
+
 from vcompress import caps, cli, power, proc, resources, scratch
 from vcompress.logfmt import em
 from vcompress.results import ResultStore

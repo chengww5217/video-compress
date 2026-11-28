@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import json
@@ -12,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import helpers
+
 from vcompress.probe import Tools
 
 INTEGRATION_CONFIG = """

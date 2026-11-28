@@ -162,8 +162,10 @@ VMAF 本身也是多线程的（libvmaf 的 `n_threads`，默认单线程），�
 
 ```
 video-compress/
+├── .github/workflows/   # CI：lint 与多版本测试
 ├── config.toml          # 配置覆盖层（可选，默认值在 config.py 里）
-├── pyproject.toml       # 打包与 vcompress 命令入口
+├── pyproject.toml       # 打包、入口、ruff 与 uv 配置、开发依赖
+├── uv.lock              # 依赖锁定
 ├── vcompress/
 │   ├── __main__.py      # 入口（python -m vcompress）
 │   ├── cli.py           # 参数解析、构建自检、调度与汇总
