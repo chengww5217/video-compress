@@ -6,8 +6,8 @@
 |---|---|---|
 | 操作系统 | Windows / macOS / Linux | 主要在 Windows 与 macOS 上使用 |
 | Python | ≥ 3.11 | 仅用标准库（需内置 `tomllib`） |
-| ffmpeg / ffprobe | 需含 `libsvtav1`、`libx265` | **强烈建议带 `libvmaf`**：整套策略（自适应 CRF、画质闸门）都建立在它上面，没有它就只能用固定 CRF 且校验少一道。`libx264` 用来抽无损样本片段，没有会退回 ffv1，只是临时文件更大 |
-| Send2Trash（可选） | `pip install "vcompress[recycle]"` | 使用 `--recycle` 回收站模式时需要；未安装时会退化为直接删除 |
+| ffmpeg / ffprobe | 至少含所选编码器：`libsvtav1`（默认）或 `libx265` | **强烈建议带 `libvmaf`**：整套策略（自适应 CRF、画质闸门）都建立在它上面，没有它就只能用固定 CRF 且校验少一道。`libx264` 用来抽无损样本片段，没有会退回 ffv1，只是临时文件更大 |
+| Send2Trash（可选） | `pip install ".[recycle]"` 或 `uv tool install ".[recycle]"` | 使用 `--recycle` 回收站模式时需要；未安装时会退化为直接删除 |
 
 启动时会自检一次 ffmpeg 构建能力：选定的视频编码器不存在就直接退出、不动任何文件；缺 `libvmaf`/`libx264`/`libopus` 只告警并说明会退化成什么行为。
 
@@ -19,39 +19,80 @@
 2. 系统 `PATH`
 3. 平台常见目录（Windows：`C:\Program Files\ffmpeg\bin`；macOS/Linux：`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`）
 
-Windows 可从 https://www.gyan.dev/ffmpeg/builds/ 下载 **full** 构建；macOS 用 `brew install ffmpeg`。验证构建是否满足要求：
+常见安装方式：
+
+```bash
+# macOS
+brew install ffmpeg
+
+# Debian / Ubuntu（发行版构建通常不带 libvmaf）
+sudo apt install ffmpeg
+```
+
+Windows 可从 https://www.gyan.dev/ffmpeg/builds/ 下载 **full** 构建，解压后把 `bin` 目录加进 `PATH`。
+
+装完先验证构建能力：
+
+```bash
+ffmpeg -version
+ffmpeg -hide_banner -encoders | grep -E "libsvtav1|libx265"
+ffmpeg -hide_banner -filters | grep libvmaf   # 可选，但强烈建议有
+```
+
+Windows PowerShell：
 
 ```powershell
 ffmpeg -hide_banner -encoders | findstr "svtav1 x265"
 ffmpeg -hide_banner -filters | findstr libvmaf
 ```
 
-## 快速开始
+没有 `libvmaf` 也能跑，但自适应 CRF 会退化为固定 CRF，校验也少一道画质抽检。
 
-```powershell
-# 1. 先预览（不做任何修改，显示哪些会被压缩/跳过）
-python -m vcompress D:\videos --dry-run
-
-# 2. 正式压缩整个目录（递归）
-python -m vcompress D:\videos
-
-# 3. 只处理单个或多个文件
-python -m vcompress "D:\movies\a.mkv" "D:\movies\b.mp4"
-
-# 4. 压缩后删除原文件（默认是保留原文件）
-python -m vcompress D:\videos --delete-original
-```
-
-也可以装成命令用：
+## 安装 vcompress
 
 ```bash
-pip install .              # 或 pip install ".[recycle]"
-vcompress ~/videos --dry-run
+git clone https://github.com/chengww5217/video-compress.git
+cd video-compress
+uv tool install ".[recycle]"   # 不需要回收站：uv tool install .
+# 没有 uv：pip install ".[recycle]"
 ```
 
-装成命令后如果找不到 `config.toml`，会使用代码内置的默认配置，日志与记录写到**当前工作目录**下的 `logs/`。
+提示找不到 `vcompress` 时执行 `uv tool update-shell` 并重开终端。
+
+只想从源码运行：
+
+```bash
+uv sync
+uv run python -m vcompress ~/videos --dry-run
+```
+
+装成命令后，如果默认位置找不到 `config.toml`，会使用代码内置的默认配置，日志与记录写到**当前工作目录**下的 `logs/`。想固定配置、日志和缓存的位置，用 `--config 路径` 指定配置文件，`logs/` 与 `results.jsonl` 的相对路径会按配置文件所在目录解析。
 
 > 新安装 Python 后需**重开终端**才能使用 `python` 命令。
+
+## 快速开始
+
+第一次建议先拿一个小目录试，确认速度和产物后再跑整个库。
+
+```bash
+# 1. 预览：只探测并打印计划，不改任何文件
+vcompress ~/videos/sample --dry-run
+
+# 2. 压缩：默认保留原片，产物形如 a.av1.mkv
+vcompress ~/videos/sample
+
+# 3. 决定原片怎么处理：删除要在这次运行前定好
+vcompress ~/videos --delete-original            # 校验通过后删除
+vcompress ~/videos --delete-original --recycle  # 删进回收站
+```
+
+只处理单个或多个文件也可以：
+
+```bash
+vcompress "D:\movies\a.mkv" "D:\movies\b.mp4"
+```
+
+> 已经按保留模式跑过的文件再次运行会命中缓存跳过，**不会补删原片**。要补删就手动核对后清理，或加 `--force` 重跑（会重新编码）。删除只发生在对应产物通过全部校验之后；失败、跳过、中断都不动原片。
 
 ## 命令行参数
 
@@ -70,11 +111,22 @@ vcompress ~/videos --dry-run
 | `--recycle` | 删除原文件时进回收站而不是直接删除 |
 | `--keep` | 只生成压缩副本、不删原文件（**默认行为**） |
 | `--delete-original` | 压缩校验通过后删除原文件（与 `--keep` 互斥，覆盖默认的保留行为） |
-| `--config 路径` | 指定配置文件（默认同目录下 `config.toml`；显式指定但文件不存在会报错退出） |
+| `--config 路径` | 指定配置文件（源码运行时默认仓库根目录的 `config.toml`，安装后默认找不到就用内置值；显式指定但文件不存在会报错退出） |
 
 退出码：`0` 全部成功；`1` 存在失败；`2` 配置或环境有问题（没跑任何编码）；`130` 被 Ctrl+C 中断。
 
 中断是安全的：Ctrl+C 会立刻终止所有 ffmpeg 子进程、删掉半成品临时文件，原文件不受影响。串行和并发两种模式都一样。中断之后不会再启动任何新的 ffmpeg——包括「搜索被打断了就退回固定 CRF 继续压」这种绕道；并发模式下主线程会等所有 worker 收尾完再打汇总。漏下的临时文件会在下次处理同一个文件时清掉。
+
+## 编码器怎么选
+
+默认 `av1`（libsvtav1），同画质体积最小；老播放器、电视盒子或硬件解码兼容性优先时换 `x265`（libx265）。
+
+| 编码器 | 配置节 | 特点 |
+|---|---|---|
+| `av1` | `[encode.av1]` | 默认，体积最小；需要较新的播放器或硬件解码 |
+| `x265` | `[encode.x265]` | H.265 兼容性更好，体积略大 |
+
+临时切换：`vcompress ~/videos --encoder x265`。想长期改就改配置里的 `[encode] encoder`，也可以新增自己的 `[encode.<名字>]` 节。
 
 ## 重封装模式 `--remux`
 
@@ -82,12 +134,12 @@ vcompress ~/videos --dry-run
 
 **不做检测**：以前会先扫一遍关键帧，间隔没超 5s 就放过。但在播放机上的实测里，关键帧间隔 4.17s 的 h264 原片快进明显卡，重编成 5s 间隔的 AV1 反而顺——量出来的间隔和体感对不上，按它筛只会把该修的文件放过去。所以现在「不用再压」的文件一律重编。
 
-```powershell
+```bash
 # 先预览：列出每个文件会被重编还是照常压缩
-python -m vcompress D:\videos --remux --dry-run
+vcompress ~/videos --remux --dry-run
 
 # 正式跑。建议先看完预览再决定
-python -m vcompress D:\videos --remux
+vcompress ~/videos --remux
 ```
 
 | 文件 | 处理 | 体积 | 画质 |
@@ -131,7 +183,7 @@ shutdown_delay_seconds = 60   # 关机前的倒计时，期间 Ctrl+C 可取消
 - 输出名一律带上编码器后缀：`a.mp4` → `a.av1.mkv`（`--encoder x265` 时是 `a.x265.mkv`）。目录里一眼能看出哪些是压过的、拿什么压的，同名不同容器的源（`a.mp4`、`a.avi`、`a.mkv`）也永远不会撞名
 - 目标名已经被**另一个文件**（或并发里另一个待处理文件的预定）占用时，输出改名为 `a.av1-2.mkv`、`a.av1-3.mkv`… 并打一条警告，绝不覆盖已有文件
 - 连让位后的名字也被占光，这个文件直接报错跳过
-- 默认**保留原文件**，只产出 `a.av1.mkv` 这类副本；想要压缩后删除原文件，加 `--delete-original`（或把 `[run] delete_original = true`）
+- 默认**保留原文件**，只产出 `a.av1.mkv` 这类副本；想要压缩后删除原文件，加 `--delete-original`（或把 `[run] delete_original = true`）。删除模式要在本次运行前决定：已经按保留模式完成的文件会命中缓存跳过，不会补删原片。
 
 名字冲突在编码开始前就会判定，不会白跑几小时才失败。并发模式下输出名会在内存里预留：`a.mp4` 和 `a.avi` 都想产出 `a.av1.mkv` 时，第二个自动让位到 `a.av1-2.mkv`，两个 worker 不会抢同一个名字。
 

@@ -4,71 +4,142 @@
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.15-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-基于 ffmpeg 的批量视频压缩工具。目标：**视觉无损**前提下尽可能压缩体积，压缩校验通过后才删除原文件，并通过元数据标记与码率阈值防止重复压缩。
+批量视频压缩工具：以**视觉无损**为目标，用 VMAF 和完整校验链确认产物合格，默认只生成副本，校验通过后才按需删除原片。
 
-**边界：只换编码，不动画面**——不裁黑边、不缩放、不主动改帧率、不修片源；VFR 片源按主帧率做 CFR，默认最多丢弃 5% 的高帧（可配置为 0）。唯一画面级改动是位深提到 10-bit 和必要时的色度降级，详情见 [架构说明](docs/architecture.md#边界只换编码不动画面)。
+- **默认不删原片**：不加 `--delete-original` 只产出 `a.av1.mkv` 这类副本
+- **不合格不交付**：时长、流、体积、色彩、解码、VMAF 任一项不过就保留原片
+- **中断安全**：Ctrl+C 会清理临时文件并停止后续任务，原片不受影响
+- **防重复压缩**：元数据标记 + 结果缓存，重复运行会直接跳过
 
 ## 快速开始
 
-```powershell
-# 1. 先预览（不做任何修改，显示哪些会被压缩/跳过）
-python -m vcompress D:\videos --dry-run
+### 1. 准备 Python 和 ffmpeg
 
-# 2. 正式压缩整个目录（递归），默认保留原文件、产出 a.av1.mkv 这类副本
-python -m vcompress D:\videos
-
-# 3. 压缩校验通过后删除原文件
-python -m vcompress D:\videos --delete-original
-```
-
-也可以装成命令用：
+- Python ≥ 3.11
+- `ffmpeg`、`ffprobe` 在 `PATH` 中
+- ffmpeg 需含 `libsvtav1`（默认 AV1）或 `libx265`；**强烈建议带 `libvmaf`**，否则画质闸门和自适应搜索会退化
 
 ```bash
-uv tool install .         # 或 uv tool install ".[recycle]"
-# 没有 uv 时：pip install .  /  pip install ".[recycle]"
-vcompress ~/videos --dry-run
+ffmpeg -version
+ffmpeg -hide_banner -encoders | grep -E "libsvtav1|libx265"
+ffmpeg -hide_banner -filters | grep libvmaf   # 有输出最好；没有也能跑
 ```
 
-> 环境要求（Python ≥ 3.11 + ffmpeg，建议带 libvmaf）、安装 ffmpeg、完整命令行参数与退出码见 [使用指南](docs/usage.md)。
+Windows PowerShell 用 `findstr` 代替 `grep`。ffmpeg 的安装方式（Windows full 构建、macOS `brew`、Linux 包管理器）见[使用指南](docs/usage.md#安装-ffmpeg)。
 
-## 常用参数速览
+### 2. 安装 vcompress
 
-| 参数 | 作用 |
+```bash
+git clone https://github.com/chengww5217/video-compress.git
+cd video-compress
+uv tool install ".[recycle]"   # 不需要回收站：uv tool install .
+# 没有 uv：pip install ".[recycle]"
+```
+
+安装后 `vcompress` 应在 `PATH` 中；提示找不到命令时执行 `uv tool update-shell` 并重开终端。只想从源码运行：`uv sync` 后用 `uv run python -m vcompress ...`。
+
+### 3. 先拿一个小目录预览
+
+```bash
+vcompress ~/videos/sample --dry-run
+```
+
+`--dry-run` 只探测并打印计划，不改任何文件。Windows 把路径换成 `D:\videos\sample`。
+
+### 4. 正式压缩（默认保留原片）
+
+```bash
+vcompress ~/videos/sample
+```
+
+默认输出到源文件旁边：`a.mp4` → `a.av1.mkv`，原文件保留。第一次建议先用小目录确认速度和效果。
+
+### 5. 需要时删除原片
+
+如果打算压缩后直接删原片，就一开始带参数跑整个目录。**删除要在这次运行前定好**：
+
+```bash
+vcompress ~/videos --delete-original            # 校验通过后删除原片
+vcompress ~/videos --delete-original --recycle  # 删进回收站
+```
+
+删除只发生在对应产物通过全部校验之后；失败、跳过、中断都不会删。已经用保留模式跑过的文件会命中缓存直接跳过，**不会补删原片**；要么手动核对后清理，要么加 `--force` 重跑（会重新编码）。
+
+## 常用命令
+
+| 我想…… | 命令 |
 |---|---|
-| `--dry-run` | 只预览，不改任何文件 |
-| `-o, --output 目录` | 输出到指定目录（默认源文件所在目录） |
-| `--delete-original` | 压缩校验通过后删除原文件（默认保留） |
-| `--keep` | 明确保留原文件（默认行为） |
-| `--encoder x265` | 换编码器（播放兼容性更好，体积略大） |
-| `--remux` | 重封装模式：「不用再压」的文件不做检测，一律按配置的编码器重编视频轨、关键帧间隔收紧到 5s 以内（画质按 `[remux] target_vmaf`（默认 VMAF 95）控制、体积允许小涨，达不到就不动），详见[使用指南](docs/usage.md#重封装模式---remux) |
-| `--workers N` | 并发处理多个文件 |
-| `--sort 方式` | 处理顺序（默认按路径名）：`name-desc` 反序、`size`/`size-desc` 按体积、`mtime`/`mtime-desc` 按修改时间、`none` 按传入顺序 |
-| `--recycle` | 删除原文件时进回收站 |
-| `--force` | 忽略缓存重新处理 |
+| 处理单个或多个文件 | `vcompress a.mkv b.mp4` |
+| 输出到另一个目录（目录需已存在） | `vcompress ~/videos -o /mnt/backup/videos` |
+| 优先播放兼容性，改用 x265 | `vcompress ~/videos --encoder x265` |
+| 多文件并发 | `vcompress ~/videos --workers 2` |
+| 修老片快进/拖进度条卡顿 | `vcompress ~/videos --remux --dry-run`，确认后再去掉 `--dry-run` |
+| 不处理子目录 | `vcompress ~/videos --no-recursive` |
+| 忽略缓存重新处理 | `vcompress ~/videos --force` |
+| 查看全部参数 | `vcompress --help` |
+
+## 跑起来会发生什么
+
+1. 启动时自检 ffmpeg 能力。选定的编码器不存在会直接退出，不动任何文件。
+2. 扫描文件，跳过已压缩、码率已经很低、交错源等不该再压的片源，并在日志里说明原因。
+3. 对每个文件：探测 → 自适应搜索 CRF → 编码 → 校验。校验不过就保留原片。
+4. 产物落地、按需删除原片，写入 `results.jsonl`，最后打印汇总（节省空间、失败数、耗时）。
+
+压缩是慢工：默认极限压缩档（preset 2 / placebo），自适应搜索和 VMAF 校验也要时间，一部电影跑几小时是正常的。先用小目录试，或先用 `--workers` 并行处理多个文件。
+
+## 输出、日志与续跑
+
+- 输出名带编码器后缀：`a.mp4` → `a.av1.mkv`（x265 时是 `a.x265.mkv`），不会覆盖已有文件；重名时自动退让为 `a.av1-2.mkv`
+- 默认保留原文件；`--delete-original` 才会在校验通过后删除，`--recycle` 改为进回收站
+- 临时文件在源文件旁边，抽样片段在 `logs/tmp`，正常结束或 Ctrl+C 后都会清理
+- 默认保留原片，目标盘要同时容纳原片和副本；4K 抽样临时文件可能上 GB，压之前给 `logs/tmp` 所在盘留够空间
+- 日志和 `results.jsonl` 默认写在 `logs/`：源码运行时在仓库目录；安装成命令后默认在当前工作目录，想固定位置就用 `--config` 指向固定的 `config.toml`
+- 中断后直接重跑即可，已完成的文件命中缓存跳过；确实要重压加 `--force`
+- 文件名、日志和缓存的具体规则见[使用指南](docs/usage.md#输出命名与覆盖保护)
 
 ## 配置
 
-所有默认值内置在代码里，`config.toml` 只是覆盖层。写错键名或取值越界会直接报错并指出问题。详见 [配置说明](docs/configuration.md)。
+所有默认值内置在代码里，配置文件只是覆盖层，写错键名或取值越界会直接报错。源码运行时自动读取仓库根目录的 `config.toml`；安装成命令后用 `--config 路径` 指定。
 
-主要旋钮：
+```toml
+[encode]
+encoder = "av1"        # x265 兼容性更好，体积略大
 
-- **`[encode].encoder`**：`av1`（默认，体积最小）/ `x265`（兼容性更好）
-- **`[adaptive].target_vmaf`**（默认 95）：视觉无损基准，降到 92~93 体积更小
-- **`[adaptive].enabled`**：自适应 CRF 搜索（默认开），关闭则用固定 CRF
-- **`[adaptive].pilot_check`**：可选，编码前用抽检窗口预演选中的 CRF；不过就降 CRF 或跳过，避免几小时后才发现某段画质崩了。默认关，开启后每个文件多花 5 段 × 20s 的样本编码
-- **`[remux]`**：`--remux` 重封装模式的旋钮——重编后的关键帧间隔上限（默认 5s）、画质闸门（默认 VMAF 95，想留代际余量可调到 98）、允许体积涨幅（默认 10%）
-- **`[run].delete_original`**：默认 `false`（保留原文件），设 `true` 则默认删除原文件
-- **`[run].shutdown_when_done`**：默认 `false`；设 `true` 则所有任务结束后自动关机。压缩过程中改也生效（结束时才重读配置），关机前会自动写回 `false`，属于一次性开关。详见 [完成后自动关机](docs/configuration.md#完成后自动关机-shutdown_when_done)
+[adaptive]
+target_vmaf = 95.0     # 想再小一点可以降到 92~93
+
+[run]
+delete_original = false
+shutdown_when_done = false
+```
+
+全部配置项见[配置说明](docs/configuration.md)。
+
+## 常见问题
+
+**没有 libvmaf 能用吗？**
+能，但会退化成固定 CRF，少一道画质抽检，不建议。安装带 libvmaf 的 ffmpeg 后再用。
+
+**会不会误删原片？**
+默认不会。只有显式加 `--delete-original`，且该文件的产物通过全部校验后才删除；失败、跳过、中断都不动原片。
+
+**压出来反而更大怎么办？**
+正常压缩默认要求至少省 15%，达不到会跳过并记录原因，不产出更大的文件。`--remux` 是例外，它允许为了修快进最多涨 10%，但同样有画质闸门。
+
+**和 HandBrake 这类转码器有什么区别？**
+这里做的是批量、可校验、可续跑的流水线：自适应搜 CRF、逐项校验、失败保留原片、不覆盖已有文件，适合挂着跑一晚上，而不是手动调一部片子。
+
+**只换编码，会改画面吗？**
+不裁黑边、不缩放、不主动改帧率、不修片源。VFR 片源按主帧率做 CFR，默认最多丢弃 5% 的高帧；唯一画面级改动是位深提到 10-bit 和必要时的色度降级。详见[架构说明](docs/architecture.md#边界只换编码不动画面)。
 
 ## 设计要点
 
-- 自适应 CRF 搜索：多段抽样 + VMAF 二分，0.25 级粒度，取最差段成绩；搜索的取样窗口嵌在校验抽检的窗口里，两边量的是同一段画面
-- 校验链：时长 / 分辨率 / 流数量 / 体积 / 色彩与 HDR / 解码 / VMAF 抽检，任何一项不过都保留原文件。顺序按代价从便宜到贵——元数据就能下的结论不会先花十几分钟解码。解码校验以源文件为基线，片源自带的坏帧不算产物的错；量不出 VMAF 也算不过（除非整个 ffmpeg 构建都没有 libvmaf）
-- 防重复压缩三道保险：元数据标记 + 每像素码率粗筛 + 收益门槛。BPP 低只说明源码率低，默认先做 1 段 × 4s 的短样本预检，确认没收益才跳过，不直接判死。「压出来反而更大」的片源会被记成不必重试，下次直接跳过，不再白烧几小时
-- 日志中文、控制台带颜色高亮重点，文件日志每次启动打一条 `==== 启动程序 ====` 分隔线，详见 [日志与记录](docs/usage.md#日志与记录)
-- 压缩慢是设计取向：默认极限压缩档（preset 2/placebo），一部电影可能需要数小时
+- 自适应 CRF 搜索：多段抽样 + VMAF 二分，取最差段成绩
+- 校验链按代价从低到高：元数据、体积、色彩、解码、VMAF；任何一项不过都保留原片
+- 防重复压缩：元数据标记 + BPP 预筛 + 收益门槛
+- 中文日志，控制台高亮重点，`results.jsonl` 记录画质和失败原因
 
-详见 [架构与工作原理](docs/architecture.md)。
+详见[架构与工作原理](docs/architecture.md)。
 
 ## 开发
 
@@ -80,7 +151,7 @@ uv run ruff check .                                 # lint
 uv run python -m unittest discover -s tests -v      # 单元 + 集成测试
 ```
 
-CI 会在 push / PR 时跑 lint 和 Python 3.11 / 3.15 的测试。详见 [开发与测试](docs/development.md)。
+CI 会在 push / PR 时跑 lint 和 Python 3.11 / 3.15 的测试。详见[开发与测试](docs/development.md)与 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 文档导航
 
@@ -104,5 +175,3 @@ video-compress/
 ├── tests/               # unittest 测试（含真实 ffmpeg 端到端）
 └── docs/                # 文档
 ```
-
-模块结构与依赖关系见 [开发与测试](docs/development.md) 和 [项目结构](docs/architecture.md#项目结构)。

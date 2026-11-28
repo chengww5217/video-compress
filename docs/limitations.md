@@ -16,7 +16,7 @@
 把 `[adaptive].target_vmaf` 从 95 降到 92~93——这是唯一真正的旋钮，因为体积由画质闸门决定。编码器节里的 `crf` 只在 `--no-adaptive` 时才起作用，自适应开着时它会被搜索结果覆盖。
 
 **Q：某些播放设备放不了 AV1？**
-改用 `python -m vcompress ... --encoder x265`，或在配置里永久切换。
+改用 `vcompress ... --encoder x265`，或在配置里永久切换。
 
 **Q：如何强制重新压缩已处理过的文件？**
 `--force` 只忽略 `results.jsonl` 缓存，元数据标记依然生效。要连标记一起绕过，把 `[skip].tag_marker` 改成另一个值（检测跟着配置走），必要时再清空 `expected_ratio`/`bpp` 两张表。
