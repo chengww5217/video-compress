@@ -7,7 +7,7 @@
 1. 安装 [uv](https://docs.astral.sh/uv/)，然后准备环境：
 
    ```bash
-   uv sync
+   uv sync   # 默认以 editable 模式安装本项目，改源码无需重装
    ```
 
 2. 修改代码并补充测试。测试用标准库 `unittest`，一个模块对应 `tests/` 下的一份文件。

@@ -7,7 +7,7 @@
 | 操作系统 | Windows / macOS / Linux | 主要在 Windows 与 macOS 上使用 |
 | Python | ≥ 3.11 | 仅用标准库（需内置 `tomllib`） |
 | ffmpeg / ffprobe | 至少含所选编码器：`libsvtav1`（默认）或 `libx265` | **强烈建议带 `libvmaf`**：整套策略（自适应 CRF、画质闸门）都建立在它上面，没有它就只能用固定 CRF 且校验少一道。`libx264` 用来抽无损样本片段，没有会退回 ffv1，只是临时文件更大 |
-| Send2Trash（可选） | `pip install ".[recycle]"` 或 `uv tool install ".[recycle]"` | 使用 `--recycle` 回收站模式时需要；未安装时会退化为直接删除 |
+| Send2Trash（可选） | 安装时带上 `.[recycle]` extra（见下文） | 使用 `--recycle` 回收站模式时需要；未安装时会退化为直接删除 |
 
 启动时会自检一次 ffmpeg 构建能力：选定的视频编码器不存在就直接退出、不动任何文件；缺 `libvmaf`/`libx264`/`libopus` 只告警并说明会退化成什么行为。
 
@@ -59,12 +59,14 @@ uv tool install ".[recycle]"   # 不需要回收站：uv tool install .
 
 提示找不到 `vcompress` 时执行 `uv tool update-shell` 并重开终端。
 
-只想从源码运行：
+不想全局安装时，在仓库目录执行：
 
 ```bash
 uv sync
 uv run vcompress ~/videos --dry-run
 ```
+
+之后每次都用 `uv run vcompress ...`。`uv sync` 默认以 editable 模式安装本项目，改源码后运行的就是新代码。
 
 装成命令后，如果默认位置找不到 `config.toml`，会使用代码内置的默认配置，日志与记录写到**当前工作目录**下的 `logs/`。想固定配置、日志和缓存的位置，用 `--config 路径` 指定配置文件，`logs/` 与 `results.jsonl` 的相对路径会按配置文件所在目录解析。
 
@@ -93,6 +95,30 @@ vcompress "D:\movies\a.mkv" "D:\movies\b.mp4"
 ```
 
 > 已经按保留模式跑过的文件再次运行会命中缓存跳过，**不会补删原片**。要补删就手动核对后清理，或加 `--force` 重跑（会重新编码）。删除只发生在对应产物通过全部校验之后；失败、跳过、中断都不动原片。
+
+默认保留原片，目标盘要能同时放下原片和副本；4K 的抽样临时文件可能上 GB，压之前给 `logs/tmp` 所在盘留够空间。
+
+## 常用命令
+
+| 我想…… | 命令 |
+|---|---|
+| 处理单个或多个文件 | `vcompress a.mkv b.mp4` |
+| 输出到另一个目录（目录需已存在） | `vcompress ~/videos -o /mnt/backup/videos` |
+| 优先播放兼容性，改用 x265 | `vcompress ~/videos --encoder x265` |
+| 多文件并发 | `vcompress ~/videos --workers 2` |
+| 修老片快进/拖进度条卡顿 | `vcompress ~/videos --remux --dry-run`，确认后再去掉 `--dry-run` |
+| 不处理子目录 | `vcompress ~/videos --no-recursive` |
+| 忽略缓存重新处理 | `vcompress ~/videos --force` |
+| 查看全部参数 | `vcompress --help` |
+
+## 运行流程
+
+1. 启动时自检 ffmpeg 能力。选定的编码器不存在会直接退出，不动任何文件。
+2. 扫描文件，跳过已压缩、码率已经很低、交错源等不该再压的片源，并在日志里说明原因。
+3. 对每个文件：探测 → 自适应搜索 CRF → 编码 → 校验。校验不过就保留原片。
+4. 产物落地、按需删除原片，写入 `results.jsonl`，最后打印汇总（节省空间、失败数、耗时）。
+
+压缩是慢工：默认极限压缩档（preset 2 / placebo），自适应搜索和 VMAF 校验也要时间，一部电影跑几小时是正常的。先用小目录试，或先用 `--workers` 并行处理多个文件。
 
 ## 命令行参数
 

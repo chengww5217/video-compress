@@ -9,6 +9,8 @@ uv sync                 # 创建 .venv，安装项目和 dev 依赖（ruff）
 uv sync --all-extras    # 连可选的 Send2Trash（--recycle）一起装
 ```
 
+`uv sync` 默认以 **editable** 模式安装本项目：`vcompress/` 下的源码改完即生效，`uv run vcompress ...` 不需要重装。
+
 需要 Python ≥ 3.11；开发环境默认用 `.python-version` 里的 3.15，uv 会按需下载。
 
 ## 运行命令
