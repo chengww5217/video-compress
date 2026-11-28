@@ -326,6 +326,72 @@ class AddedDecodeErrorTests(unittest.TestCase):
         self.assertEqual(self.added(), [])
         self.assertEqual(self.calls, ["a.tmp.mkv", "a.avi"])
 
+    # 以下几条是「两边都被 OOM 杀掉、报错互相抵消、校验就过了」那个漏洞的回归测试。
+    # 真实的 decode_errors 会把退出码变成一行，这里直接用它生成的文本
+    KILLED = verify._exit_line(-9, False)
+    MP3 = "[mp3float @ 0xaaa] Header missing"
+
+    def test_both_decodes_killed_do_not_cancel_out(self):
+        """产物和源文件的解码都被 OOM 杀掉、都没打印任何东西：以前两行一样的
+        「退出码 -9」互相抵消，全片没解完的产物就这么过了。"""
+        self.errs["a.tmp.mkv"] = [self.KILLED]
+        self.errs["a.avi"] = [self.KILLED]
+        added = self.added()
+        self.assertEqual(len(added), 1)
+        self.assertIn("异常终止", added[0])
+        self.assertEqual(self.calls, ["a.tmp.mkv"],
+                         "产物没解完，基线帮不上忙，不该再去解源文件")
+
+    def test_killed_output_fails_even_with_inherited_errors(self):
+        """被杀之前打出来的几行源文件也有，但后半部分根本没解。"""
+        self.errs["a.tmp.mkv"] = [self.MP3, self.KILLED]
+        self.errs["a.avi"] = [self.MP3]
+        added = self.added()
+        self.assertIn("异常终止", added[0])
+        self.assertIn("被终止之前报过", added[1])
+        self.assertIn("Header missing", added[1], "被杀之前报的也要留着")
+        self.assertEqual(self.calls, ["a.tmp.mkv"])
+
+    def test_killed_baseline_still_vouches_for_what_it_reached(self):
+        """源文件那边没解完只会少算，不会把产物的问题放过去：产物解完了、报的
+        错源文件被杀之前也报过，照旧按片源自带算。"""
+        self.errs["a.tmp.mkv"] = [self.MP3]
+        self.errs["a.avi"] = [self.MP3, self.KILLED]
+        self.assertEqual(self.added(), [])
+
+    def test_killed_baseline_cannot_cover_what_it_never_reached(self):
+        self.errs["a.tmp.mkv"] = [self.MP3, "[h264 @ 0x1] error while decoding"]
+        self.errs["a.avi"] = [self.MP3, self.KILLED]
+        self.assertEqual(self.added(), ["[h264 @ 0x?] error while decoding"])
+
+    def test_out_of_memory_on_both_sides_does_not_cancel_out(self):
+        """Windows 上内存不够不会被 OOM killer 杀，而是 ffmpeg 自己报分配失败。
+        结论已经定了，也别在刚内存不够的机器上再解一遍源文件。"""
+        line = "[h264 @ 0x1] Cannot allocate memory"
+        self.errs["a.tmp.mkv"] = [line]
+        self.errs["a.avi"] = [line]
+        self.assertTrue(self.added())
+        self.assertEqual(self.calls, ["a.tmp.mkv"])
+
+    def test_output_exiting_non_zero_on_inherited_errors_fails(self):
+        """报错行源文件都有，但产物的解码以失败告终、源文件没有：不是一回事。"""
+        self.errs["a.tmp.mkv"] = [self.MP3, verify._exit_line(1, True)]
+        self.errs["a.avi"] = [self.MP3]
+        self.assertEqual(self.added(), ["解码进程退出码 1"])
+
+    def test_exit_code_leads_the_message(self):
+        """调用方只取前 3 条：新错误一多，退出码那行不能被挤掉。"""
+        self.errs["a.tmp.mkv"] = [f"[h264 @ 0x1] bad {i}" for i in range(4)] + [
+            verify._exit_line(1, True)]
+        self.errs["a.avi"] = []
+        self.assertEqual(self.added()[0], "解码进程退出码 1")
+
+    def test_same_fatal_error_inherited_from_the_source_still_passes(self):
+        """片源自带、copy 过来的致命错误，两边退出码一样：照旧算片源的。"""
+        self.errs["a.tmp.mkv"] = [self.MP3, verify._exit_line(183, True)]
+        self.errs["a.avi"] = [self.MP3, verify._exit_line(183, True)]
+        self.assertEqual(self.added(), [])
+
     def test_new_error_in_the_output_still_fails(self):
         self.errs["a.tmp.mkv"] = [
             "[mp3float @ 0xaaa] Header missing",
@@ -401,6 +467,135 @@ NULL_DTS_LINES = [
 def null_dts(stream: int, prev: int, cur: int) -> str:
     return (f"[null @ 0x5f1] Application provided invalid, non monotonically "
             f"increasing dts to muxer in stream {stream}: {prev} >= {cur}")
+
+
+class DecodeExitCodeTests(unittest.TestCase):
+    """解码进程的退出码要变成一行报错，异常终止的那种要认得出来。"""
+
+    def decode(self, rc, err=""):
+        with mock.patch.object(verify.proc, "run_managed",
+                               return_value=(rc, "", err)):
+            return verify.decode_errors("ffmpeg", Path("a.mkv"))
+
+    def test_clean_decode(self):
+        self.assertIsNone(self.decode(0))
+
+    def test_errors_with_a_clean_exit_are_just_the_errors(self):
+        """损坏的 h264、null muxer 的 dts 抱怨，ffmpeg 都是退出码 0。"""
+        self.assertEqual(self.decode(0, "[h264 @ 0x1] error while decoding\n"),
+                         ["[h264 @ 0x1] error while decoding"])
+
+    def test_killed_by_the_oom_killer(self):
+        lines = self.decode(-9)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(verify._is_abnormal(lines[0]))
+        self.assertIn("信号 9", lines[0])
+        self.assertIn("内存", lines[0])
+
+    def test_other_signals_do_not_blame_memory(self):
+        line = self.decode(-11)[0]
+        self.assertTrue(verify._is_abnormal(line))
+        self.assertNotIn("内存", line)
+
+    def test_ffmpeg_exiting_on_a_signal(self):
+        """实测 SIGTERM/SIGINT 下 ffmpeg 自己收尾退出，退出码 255，一个字都不打。"""
+        self.assertTrue(verify._is_abnormal(self.decode(255)[0]))
+
+    def test_windows_crash(self):
+        """0xC0000005 访问违例、0xC0000409 fail-fast：Windows 上的崩溃。"""
+        for rc in (0xC0000005, 0xC0000409):
+            line = self.decode(rc, "[h264 @ 0x1] something\n")[-1]
+            self.assertTrue(verify._is_abnormal(line), hex(rc))
+            self.assertIn(f"0x{rc:08X}", line)
+
+    def test_windows_keeps_ffmpeg_error_codes_whole(self):
+        """ffmpeg 出错时拿负的 AVERROR 当退出码，Windows 保留全部 32 位：
+        EINVAL 是 0xFFFFFFEA、AVERROR_EOF 是 0xDFB9B0BB，都不是崩溃。"""
+        for rc in (0xFFFFFFEA, 0xFFFFFFFE, 0xDFB9B0BB):
+            lines = self.decode(rc, "[in#0 @ 0x1] Error opening input\n")
+            self.assertFalse(verify._is_abnormal(lines[-1]), hex(rc))
+            self.assertIn(f"0x{rc:08X}", lines[-1])
+        self.assertIn("-22（0xFFFFFFEA）",
+                      self.decode(0xFFFFFFEA, "[in#0 @ 0x1] x\n")[-1])
+
+    def test_only_ts_noise_before_a_non_zero_exit_counts_as_silent(self):
+        noise = ("[null @ 0x1] Application provided invalid, non monotonically "
+                 "increasing dts to muxer in stream 1: 2048 >= 2048\n")
+        self.assertTrue(verify._is_abnormal(self.decode(1, noise)[-1]))
+
+    def test_real_errors_exit_with_a_small_positive_code(self):
+        lines = self.decode(183, "[in#0 @ 0x1] Error opening input\n")
+        self.assertEqual(lines, ["[in#0 @ 0x1] Error opening input",
+                                 "解码进程退出码 183"])
+        self.assertFalse(any(verify._is_abnormal(ln) for ln in lines))
+
+    def test_silent_failure_is_abnormal(self):
+        """Windows 没有信号：被别的程序结束时退出码随对方给（Popen.kill() 给 1），
+        ffmpeg 自己出错却总会说点什么。不吭声的非零退出按「没解完」算。"""
+        lines = self.decode(1)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(verify._is_abnormal(lines[0]))
+        self.assertIn("被别的程序结束", lines[0])
+
+    def test_exit_line_survives_the_error_cap(self):
+        err = "".join(f"[h264 @ 0x1] bad {i}\n"
+                      for i in range(verify.MAX_DECODE_ERRORS + 50))
+        lines = self.decode(-9, err)
+        self.assertEqual(len(lines), verify.MAX_DECODE_ERRORS + 1)
+        self.assertTrue(verify._is_abnormal(lines[-1]))
+
+
+class DecodeBaselineEndToEndTests(unittest.TestCase):
+    """走真实的 decode_errors，只把 ffmpeg 换成「这次退出码和 stderr 是什么」。"""
+
+    def setUp(self):
+        self.results = {}
+        self.calls = []
+
+    def fake_run(self, cmd, cwd=None):
+        name = Path(cmd[cmd.index("-i") + 1]).name
+        self.calls.append(name)
+        return self.results[name]
+
+    def added(self):
+        with mock.patch.object(verify.proc, "run_managed", self.fake_run):
+            return verify.added_decode_errors("ffmpeg", Path("a.tmp.mkv"),
+                                              Path("a.avi"))
+
+    def test_both_decodes_oom_killed(self):
+        """原来的漏洞：两边都被 OOM 杀掉、都没打印东西，两行「退出码 -9」抵消。"""
+        self.results = {"a.tmp.mkv": (-9, "", ""), "a.avi": (-9, "", "")}
+        added = self.added()
+        self.assertEqual(len(added), 1)
+        self.assertIn("异常终止", added[0])
+        self.assertEqual(self.calls, ["a.tmp.mkv"])
+
+    def test_both_silently_exit_non_zero(self):
+        """Windows 上两边都被结束（退出码 1、不吭声）也不能抵消。"""
+        self.results = {"a.tmp.mkv": (1, "", ""), "a.avi": (1, "", "")}
+        self.assertIn("异常终止", self.added()[0])
+
+    def test_ts_noise_then_killed(self):
+        """只有时间戳取整噪音的产物被杀了：噪音照旧去掉，被杀那一行留着。"""
+        noise = ("[null @ 0x1] Application provided invalid, non monotonically "
+                 "increasing dts to muxer in stream 1: 2048 >= 2048\n")
+        self.results = {"a.tmp.mkv": (-9, "", noise), "a.avi": (0, "", "")}
+        added = self.added()
+        self.assertEqual(len(added), 1)
+        self.assertIn("异常终止", added[0])
+
+    def test_same_windows_error_code_on_both_sides_is_inherited(self):
+        err = "[mp3float @ 0x1] Header missing\n"
+        self.results = {"a.tmp.mkv": (0xFFFFFFEA, "", err),
+                        "a.avi": (0xFFFFFFEA, "", err)}
+        self.assertEqual(self.added(), [])
+
+    def test_ts_noise_alone_with_a_clean_exit_still_passes(self):
+        noise = ("[null @ 0x1] Application provided invalid, non monotonically "
+                 "increasing dts to muxer in stream 1: 2048 >= 2048\n")
+        self.results = {"a.tmp.mkv": (0, "", noise)}
+        self.assertEqual(self.added(), [])
+        self.assertEqual(self.calls, ["a.tmp.mkv"])
 
 
 class TsRoundingNoiseTests(unittest.TestCase):

@@ -21,6 +21,31 @@ from .util import fmt_size, fmt_size_change, to_float, to_int
 # 收集上限：一个真损坏的文件能刷出成千上万行，留够比对用的量就行
 MAX_DECODE_ERRORS = 500
 
+# 产物的解码进程不是自己把文件解完退出的，说明全片根本没解完，原因在环境、
+# 和片源无关，源文件那边同样被杀也不能拿来抵消：
+#
+# - POSIX 上被信号杀掉：退出码是负的信号值，OOM killer 是 -9；
+# - ffmpeg 收到 SIGTERM/SIGINT 后自行收尾：实测退出码 255，一个字都不打。Linux 上
+#   AVERROR(EPERM) 的低字节也是 255，那种失败一并按异常算，宁可重试；
+# - Windows 上崩溃：NTSTATUS 错误码 0xC000xxxx（0xC0000005 访问违例、0xC0000409
+#   fail-fast）。不能拿「≥ 0xC0000000」判断：ffmpeg 出错时把负的 AVERROR 当退出码，
+#   Windows 保留全部 32 位，EINVAL 就是 0xFFFFFFEA；
+# - 退出码不为 0 却一个字都没打：ffmpeg 真出错时总会说点什么（实测每种都有），
+#   不吭声的多半是被别的程序结束了——Windows 没有信号，被结束时的退出码是对方
+#   随便给的，Python 的 Popen.kill() 就给 1。
+#
+# ffmpeg 正常跑完时，片子里有坏帧也是退出码 0（实测损坏的 h264、null muxer 的
+# dts 抱怨都是 0）；打不开文件之类的真错误会打印原因，退出码是 AVERROR 的低字节
+# （Linux 上实测 183、234、254）。
+FFMPEG_SIGNAL_EXIT = 255
+_NTSTATUS_ERROR_MASK = 0xFFFF0000
+_NTSTATUS_ERROR = 0xC0000000
+_ABNORMAL_PREFIX = "解码进程被异常终止"
+_EXIT_PREFIX = "解码进程退出码 "
+# 内存不够也是环境问题：Windows 和关了 overcommit 的 Linux 上不会被 OOM killer
+# 杀，而是 ffmpeg 自己报分配失败。产物报了这个，结论就已经定了
+_ENV_ERROR_RE = re.compile(r"(?i)cannot allocate memory|out of memory|\bENOMEM\b")
+
 # 每次运行都不同、或者两个文件之间本就会变的部分，比对前必须抹掉
 _ADDR_RE = re.compile(r"@ 0x[0-9a-fA-F]+")
 _STREAM_RE = re.compile(r"#\d+:\d+")
@@ -55,16 +80,59 @@ class PermanentVerifyError(VerifyError):
     """
 
 
+def _windows_crash(rc: int) -> bool:
+    return rc > 0 and (rc & _NTSTATUS_ERROR_MASK) == _NTSTATUS_ERROR
+
+
+def abnormal_exit(rc: int, has_output: bool = True) -> bool:
+    """解码进程是不是没把文件解完就被终止了，规则见 FFMPEG_SIGNAL_EXIT 上面。"""
+    if rc == 0:
+        return False
+    return (rc < 0 or rc == FFMPEG_SIGNAL_EXIT or _windows_crash(rc)
+            or not has_output)
+
+
+def _fmt_rc(rc: int) -> str:
+    """Windows 上 ffmpeg 的负 AVERROR 退出码会变成很大的无符号数，换回负数再带上十六进制。"""
+    if rc > 0x7FFFFFFF:
+        return f"{rc - (1 << 32)}（0x{rc:08X}）"
+    return str(rc)
+
+
+def _exit_line(rc: int, has_output: bool) -> str:
+    """退出码不为 0 时的那一行说明。"""
+    if not abnormal_exit(rc, has_output):
+        return f"{_EXIT_PREFIX}{_fmt_rc(rc)}"
+    if rc < 0:
+        why = f"被信号 {-rc} 杀掉" + ("，多半是内存不够被系统杀了" if rc == -9 else "")
+    elif rc == FFMPEG_SIGNAL_EXIT:
+        why = "ffmpeg 收到终止信号后退出"
+    elif _windows_crash(rc):
+        why = f"进程崩溃，0x{rc:08X}"
+    else:
+        why = f"退出码 {rc} 且没打印任何诊断信息，多半是被别的程序结束了"
+    return f"{_ABNORMAL_PREFIX}（{why}），全片没解完"
+
+
 def decode_errors(ffmpeg: str, path: Path):
+    """把文件全解一遍，返回报错行；干净返回 None。
+
+    退出码不为 0 时总会多一行说明：以前只在 stderr 为空时才补，结果「打了几行
+    源文件也有的报错、然后异常退出」的产物会被基线比对放过去。
+    """
     rc, _out, err = proc.run_managed(
         [ffmpeg, "-hide_banner", "-v", "error", "-i", str(path), "-f", "null", "-"]
     )
-    errs = [ln for ln in err.splitlines() if ln.strip()]
-    if errs:
-        return errs[:MAX_DECODE_ERRORS]
+    errs = [ln for ln in err.splitlines() if ln.strip()][:MAX_DECODE_ERRORS]
     if rc != 0:
-        return [f"解码进程退出码 {rc}，但没打印任何诊断信息"]
-    return None
+        # 只有时间戳取整噪音也算「一声不吭」：那几行不说明 ffmpeg 为什么失败
+        said_something = bool(drop_ts_rounding_noise(errs)[0])
+        errs.append(_exit_line(rc, said_something))
+    return errs or None
+
+
+def _is_abnormal(line: str) -> bool:
+    return line.strip().startswith(_ABNORMAL_PREFIX)
 
 
 def count_decode_errors(lines) -> Counter:
@@ -161,9 +229,19 @@ def added_decode_errors(ffmpeg: str, out: Path, src: Path, log=None):
     if not out_errs:
         return []
     out_counts = count_decode_errors(out_errs)
+    # 产物没解完、或者解的时候内存不够：后半部分有没有问题谁也不知道，基线帮
+    # 不上忙，源文件也不用解了（刚在这台机器上内存不够，再解一遍全片只会更糟）。
+    # 带上被杀之前已经报出来的几条，失败记录里看得出解到哪了
+    decisive = [m for m in out_counts
+                if _is_abnormal(m) or _ENV_ERROR_RE.search(m)]
+    if decisive:
+        return decisive + [f"被终止之前报过：{m}" for m in out_counts
+                           if m not in decisive][:2]
     if log:
         log.info(f"[校验] {em(src.name)}：产物解码有 {len(out_errs)} 处报错，"
                  f"解一遍源文件做基线比对")
+    # 源文件那边没解完不要紧：基线只会少算，少算只会让产物多出「新问题」，
+    # 不可能把产物的问题放过去；被杀的那一行在产物里也对不上任何东西
     src_counts = count_decode_errors(decode_errors(ffmpeg, src))
     added = []
     for msg, n in out_counts.items():
@@ -176,6 +254,8 @@ def added_decode_errors(ffmpeg: str, out: Path, src: Path, log=None):
             added.append(f"{msg}（{n} 次）")
         else:
             added.append(msg)
+    # 退出码那一行排最前：调用方只取前 3 条写进日志和 results.jsonl
+    added.sort(key=lambda m: not m.startswith(_EXIT_PREFIX))
     if not added and log:
         sample = "；".join(list(out_counts)[:2])
         log.warning(f"{em(src.name)}：产物解码报的错源文件本来就有"
