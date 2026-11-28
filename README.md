@@ -36,7 +36,7 @@ uv tool install ".[recycle]"   # 不需要回收站：uv tool install .
 # 没有 uv：pip install ".[recycle]"
 ```
 
-安装后 `vcompress` 应在 `PATH` 中；提示找不到命令时执行 `uv tool update-shell` 并重开终端。只想从源码运行：`uv sync` 后用 `uv run python -m vcompress ...`。
+安装后 `vcompress` 应在 `PATH` 中；提示找不到命令时执行 `uv tool update-shell` 并重开终端。只想从源码运行：`uv sync` 后用 `uv run vcompress ...`（也可以 `uv run python -m vcompress ...`）。
 
 ### 3. 先拿一个小目录预览
 

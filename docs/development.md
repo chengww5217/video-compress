@@ -11,6 +11,10 @@ uv sync --all-extras    # 连可选的 Send2Trash（--recycle）一起装
 
 需要 Python ≥ 3.11；开发环境默认用 `.python-version` 里的 3.15，uv 会按需下载。
 
+## 运行命令
+
+文档和脚本里的命令行入口统一写 `vcompress`；从源码目录运行时用 `uv run vcompress ...`。`uv run python -m vcompress ...` 也保留可用，适合排查模块加载或没有 console script 的场景，但不是推荐写法。
+
 ## 运行 lint
 
 ```bash

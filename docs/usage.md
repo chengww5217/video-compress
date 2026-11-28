@@ -63,7 +63,7 @@ uv tool install ".[recycle]"   # 不需要回收站：uv tool install .
 
 ```bash
 uv sync
-uv run python -m vcompress ~/videos --dry-run
+uv run vcompress ~/videos --dry-run
 ```
 
 装成命令后，如果默认位置找不到 `config.toml`，会使用代码内置的默认配置，日志与记录写到**当前工作目录**下的 `logs/`。想固定配置、日志和缓存的位置，用 `--config 路径` 指定配置文件，`logs/` 与 `results.jsonl` 的相对路径会按配置文件所在目录解析。

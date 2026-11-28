@@ -1,12 +1,29 @@
+# Python
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# 环境与构建
+.venv*/
+build/
+dist/
+*.egg-info/
+
+# 运行产物
 logs/
 results.jsonl
 *.tmp.mkv
 *.tmp.mp4
 *.failed.mkv
 *.failed.mp4
-build/
-dist/
-*.egg-info/
-.venv/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
