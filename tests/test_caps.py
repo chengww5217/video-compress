@@ -188,6 +188,33 @@ class CapsTests(unittest.TestCase):
         self.assertFalse(caps.Caps().known)
         self.assertEqual(caps.Caps().lossless_codec, "libx264")
 
+    def test_libvmaf_threading_is_detected_from_its_options(self):
+        built = caps.Caps(filters=frozenset({"libvmaf"}),
+                          vmaf_options=frozenset({"model", "n_threads"}))
+        self.assertTrue(built.vmaf_threads_supported)
+
+    def test_old_libvmaf_without_n_threads_stays_single_threaded(self):
+        """老构建不认 n_threads 时滤镜直接初始化失败，一分都量不出来。"""
+        built = caps.Caps(filters=frozenset({"libvmaf"}),
+                          vmaf_options=frozenset({"model", "log_path"}))
+        self.assertFalse(built.vmaf_threads_supported)
+        self.assertFalse(caps.Caps().vmaf_threads_supported)
+
+    def test_filter_options_are_parsed_from_the_help_text(self):
+        text = """Filter libvmaf
+  Calculate the VMAF between two video streams.
+libvmaf AVOptions:
+   log_path          <string>     ..FV....... Set the file path.
+   n_threads         <int>        ..FV....... Set number of threads (default 0)
+   model             <string>     ..FV....... Set the model.
+framesync AVOptions:
+   eof_action        <int>        ..FV....... Action to take
+     repeat          0            ..FV....... Repeat the previous frame.
+"""
+        self.assertEqual(caps._parse_filter_options(text),
+                         {"log_path", "n_threads", "model", "eof_action"})
+        self.assertEqual(caps._parse_filter_options(""), set())
+
     def test_lossless_args(self):
         self.assertEqual(vmaf.lossless_args("libx264"),
                          ["-c:v", "libx264", "-crf", "0", "-preset", "ultrafast"])

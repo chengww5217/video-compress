@@ -25,15 +25,29 @@ class Caps:
 
     encoders: frozenset = frozenset()
     filters: frozenset = frozenset()
+    # libvmaf 滤镜认哪些选项。只有它在构建里时才去问
+    vmaf_options: frozenset = frozenset()
 
     @classmethod
     def probe(cls, ffmpeg: str) -> "Caps":
+        filters = frozenset(available_filters(ffmpeg))
+        vmaf_options = (frozenset(filter_options(ffmpeg, "libvmaf"))
+                        if "libvmaf" in filters else frozenset())
         return cls(encoders=frozenset(available_encoders(ffmpeg)),
-                   filters=frozenset(available_filters(ffmpeg)))
+                   filters=filters, vmaf_options=vmaf_options)
 
     @property
     def known(self) -> bool:
         return bool(self.encoders)
+
+    @property
+    def vmaf_threads_supported(self) -> bool:
+        """libvmaf 滤镜能不能多线程打分。
+
+        n_threads 是后来才加的选项，老构建不认识它时整个滤镜初始化失败，VMAF
+        就一分都量不出来。问不出来按不支持算：单线程只是慢，不会坏事。
+        """
+        return "n_threads" in self.vmaf_options
 
     @property
     def lossless_codec(self) -> str:
@@ -82,6 +96,25 @@ def available_filters(ffmpeg: str) -> set:
     except OSError:
         return set()
     return _parse_filter_names(out) if rc == 0 else set()
+
+
+# `-h filter=xxx` 里的选项行：两格以上缩进、选项名、尖括号里的类型
+_OPTION_RE = re.compile(r"^\s{2,}([A-Za-z_][A-Za-z0-9_]*)\s+<[a-z0-9_]+>",
+                        re.MULTILINE)
+
+
+def _parse_filter_options(text: str) -> set:
+    return set(_OPTION_RE.findall(text or ""))
+
+
+def filter_options(ffmpeg: str, name: str) -> set:
+    """问 ffmpeg 某个滤镜认哪些选项；问不出来返回空集合。"""
+    try:
+        rc, out, _err = proc.run_managed(
+            [ffmpeg, "-hide_banner", "-h", f"filter={name}"])
+    except OSError:
+        return set()
+    return _parse_filter_options(out) if rc == 0 else set()
 
 
 # ---------------------------------------------------------------------- 像素格式

@@ -278,6 +278,7 @@ def _bpp_pilot(ctx: RunContext, src: Path, info,
         ctx.tools, src, info.duration, _encoder_cfg(ctx, info), ad, log,
         ctx.lossless_codec, verify.vmaf_model(info, ctx.cfg),
         fps=info.encode_fps, rate=info.encode_rate, label="预检",
+        pixels=verify.frame_pixels(info),
     )
     if picked is None:
         log.warning(f"{em(src.name)}：BPP 预检没跑成，先按 BPP 预筛结论"
@@ -365,6 +366,7 @@ def _encode(ctx: RunContext, src: Path, info, tmp: Path,
             ctx.tools, src, info.duration, enc_cfg, ctx.cfg["adaptive"], log,
             ctx.lossless_codec, verify.vmaf_model(info, ctx.cfg),
             fps=info.encode_fps, rate=info.encode_rate,
+            pixels=verify.frame_pixels(info),
         )
         if picked is not None:
             # 先用 8s 样本挡住明显不值得压的：预演要花十几分钟，不能为一个
@@ -428,6 +430,7 @@ def _pilot_adjust(ctx: RunContext, src: Path, info, enc_cfg: dict, picked,
                 model=verify.vmaf_model(info, ctx.cfg),
                 fps=info.encode_fps, rate=info.encode_rate,
                 mean_threshold=mean_threshold, min_segment=min_segment,
+                pixels=verify.frame_pixels(info),
             )
         except (encode.EncodeError, vmaf.VmafError, OSError) as e:
             log.warning(f"[预演] {em(src.name)}：预演量不出来（{e}），"
@@ -559,6 +562,7 @@ def _remux_gop(ctx: RunContext, src: Path, info) -> str:
             remux.adaptive_cfg(ctx.cfg), log,
             ctx.lossless_codec, verify.vmaf_model(info, ctx.cfg),
             fps=info.encode_fps, rate=info.encode_rate,
+            pixels=verify.frame_pixels(info),
         )
         if picked is None:
             raise SkipFile(

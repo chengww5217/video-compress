@@ -24,16 +24,17 @@ python -m unittest tests.test_integration -v
 | `encode.py` | 编码参数生成与编码执行（含进度解析） |
 | `adaptive.py` | 自适应 CRF 搜索（0.25 级二分） |
 | `vmaf.py` | 抽无损样本 + libvmaf 打分（搜索与校验共用） |
-| `verify.py` | 解码校验、基础比对、VMAF 抽检与校验链编排 |
+| `verify.py` | 解码校验、基础比对、VMAF 抽检与校验链编排（解码与 VMAF 并行） |
 | `files.py` | 文件发现、命名规则、输出名预留、删除策略 |
 | `results.py` | results.jsonl 读写与缓存新鲜度判断 |
 | `progress.py` | 单行进度渲染 |
 | `proc.py` | 子进程注册表、取消守卫（取消后拒绝再起进程）、从 ffmpeg stderr 里提取失败原因 |
 | `scratch.py` | 临时工作目录：无损样本片段放哪里（默认不放系统临时目录，那多半是内存盘） |
+| `resources.py` | 机器资源：可用 CPU（认亲和性与 cgroup 配额）、可用内存（Linux/Windows/macOS 各走各的接口）、此刻同时在处理的文件数，以及按此定的 VMAF 线程数和解码/VMAF 能否并行 |
 | `power.py` | 完成后自动关机（结束时重读配置、写回 false、下发关机命令） |
 | `logfmt.py` | 日志呈现：控制台上色与重点高亮、文件日志的会话分隔 |
 | `util.py` | 类型宽松转换与格式化 |
 
 测试目录 `tests/` 一个模块对应一份测试。集成测试覆盖真实 ffmpeg 端到端（缺 ffmpeg 自动跳过）。
 
-模块之间的依赖是单向的：`caps`/`tracks`/`vmaf` 只依赖 `proc`/`util`，`encode` 用 `tracks` 的容器分类，`adaptive` 用 `encode`+`vmaf`，`verify` 用 `vmaf`。校验模块不再为了量 VMAF 去依赖编码模块。
+模块之间的依赖是单向的：`caps`/`tracks`/`vmaf` 只依赖 `proc`/`util`（`vmaf` 另外向 `resources` 要线程数），`encode` 用 `tracks` 的容器分类，`adaptive` 用 `encode`+`vmaf`，`verify` 用 `vmaf`（另外向 `resources` 问解码和 VMAF 能不能并行）。校验模块不再为了量 VMAF 去依赖编码模块。

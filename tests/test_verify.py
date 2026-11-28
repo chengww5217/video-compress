@@ -4,13 +4,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import logging
 import tempfile
+import threading
+import time
 import unittest
 from collections import Counter
 from pathlib import Path
 
 import helpers
 from helpers import make_cfg, make_info
-from vcompress import encode, verify, vmaf
+from unittest import mock
+
+from vcompress import encode, proc, resources, verify, vmaf
 from vcompress.verify import (check_basic, check_color, check_size,
                              count_decode_errors)
 
@@ -458,6 +462,12 @@ class RunAllTests(unittest.TestCase):
         self.orig_spot = verify.vmaf_spot_check
         verify.decode_errors = self.fake_decode
         verify.vmaf_spot_check = self.fake_spot
+        # 并行与否取决于这台机器的内存，测试里钉死，别让结果随机器变
+        self.overlap = True
+        p = mock.patch.object(resources, "decode_overlap_ok",
+                              side_effect=lambda *a, **kw: self.overlap)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         verify.decode_errors = self.orig_decode
@@ -482,9 +492,168 @@ class RunAllTests(unittest.TestCase):
         mean, worst = self.run_all()
         self.assertAlmostEqual(mean, 96.0)
         self.assertAlmostEqual(worst, 95.0)
+        self.assertCountEqual(self.calls, ["decode", "vmaf"])
+
+    def test_decode_and_vmaf_run_at_the_same_time(self):
+        """两边互不依赖：解码只吃三四个核，串着跑等于让一半 CPU 闲着。"""
+        decode_started = threading.Event()
+        vmaf_started = threading.Event()
+        seen = {}
+
+        def slow_decode(ffmpeg, path):
+            decode_started.set()
+            seen["decode saw vmaf"] = vmaf_started.wait(5)
+            return None
+
+        def slow_spot(*a, **kw):
+            vmaf_started.set()
+            seen["vmaf saw decode"] = decode_started.wait(5)
+            return self.spot
+
+        verify.decode_errors = slow_decode
+        verify.vmaf_spot_check = slow_spot
+        self.assertEqual(self.run_all(), (96.0, 95.0))
+        self.assertEqual(seen, {"decode saw vmaf": True,
+                                "vmaf saw decode": True})
+
+    def test_decode_failure_stops_vmaf_early(self):
+        """解码先判了失败：VMAF 量完手上那段就停，别把剩下几段白抽完。"""
+        self.decode = ["Invalid data found"]
+        seen = {}
+
+        def spot(*a, abort=None, **kw):
+            seen["aborted"] = abort is not None and abort.wait(5)
+            return None, None, "解码校验已经没过，VMAF 抽检提前停下"
+
+        verify.vmaf_spot_check = spot
+        with self.assertRaises(verify.VerifyError) as cm:
+            self.run_all()
+        self.assertIn("解码校验没过", str(cm.exception))
+        self.assertTrue(seen["aborted"])
+
+    def test_decode_failure_wins_over_a_vmaf_failure(self):
+        """两边都不过时报解码的错，和串行时一样：解码的错不算永久失败，
+        下次还会重试；要是报成 VMAF 不及格，这个文件就再也不会被重压。"""
+        def slow_decode(ffmpeg, path):
+            time.sleep(0.2)  # VMAF 先出结论，也得等解码
+            return ["Invalid data found"] if Path(path) == self.out else None
+
+        verify.decode_errors = slow_decode
+        self.spot = (70.0, 68.0, "vmaf mean 70.00 below threshold 93.0")
+        with self.assertRaises(verify.VerifyError) as cm:
+            self.run_all()
+        self.assertIn("解码校验没过", str(cm.exception))
+        self.assertNotIsInstance(cm.exception, verify.PermanentVerifyError)
+
+    def test_interrupt_during_vmaf_does_not_wait_for_the_decode(self):
+        """中断时调用方会 terminate_all，不能卡在等一个全片解码上。"""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        # run_all 会 terminate_all 置上全局取消标志，别漏给后面的测试
+        self.addCleanup(proc.clear_cancel)
+
+        def stuck_decode(ffmpeg, path):
+            release.wait(30)
+            return None
+
+        def interrupted(*a, **kw):
+            raise proc.Cancelled("子进程被中断")
+
+        verify.decode_errors = stuck_decode
+        verify.vmaf_spot_check = interrupted
+        t0 = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_all()
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertTrue(proc.is_cancelled(),
+                        "后台解码的 ffmpeg 得跟着被杀掉")
+
+    def test_interrupted_decode_is_an_interrupt(self):
+        """解码那边的 ffmpeg 被中断杀掉，得按中断收尾，不能当成「这个文件失败」。"""
+        def interrupted(ffmpeg, path):
+            raise proc.Cancelled("子进程被中断")
+
+        verify.decode_errors = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_all()
+
+    def test_unexpected_vmaf_error_waits_for_the_decode(self):
+        """VMAF 那边出了意外，也先让后台解码收尾，别和下一个文件抢资源。"""
+        finished = threading.Event()
+
+        def slow_decode(ffmpeg, path):
+            time.sleep(0.2)
+            finished.set()
+            return None
+
+        def broken(*a, **kw):
+            raise OSError("No space left on device")
+
+        verify.decode_errors = slow_decode
+        verify.vmaf_spot_check = broken
+        with self.assertRaises(OSError):
+            self.run_all()
+        self.assertTrue(finished.is_set())
+
+    def test_decode_exception_stops_vmaf_early(self):
+        """解码自己出了异常（起不了 ffmpeg 之类），VMAF 也别把剩下几段抽完。"""
+        def broken_decode(ffmpeg, path):
+            raise OSError("cannot start ffmpeg")
+
+        seen = {}
+
+        def spot(*a, abort=None, **kw):
+            seen["aborted"] = abort is not None and abort.wait(5)
+            return None, None, "解码校验已经没过，VMAF 抽检提前停下"
+
+        verify.decode_errors = broken_decode
+        verify.vmaf_spot_check = spot
+        with self.assertRaises(OSError):
+            self.run_all()
+        self.assertTrue(seen["aborted"])
+
+    def test_decode_failure_wins_over_a_vmaf_exception(self):
+        """VMAF 那边抛了异常、解码判了失败：报解码的错，和串行时一样。"""
+        def broken(*a, **kw):
+            raise OSError("No space left on device")
+
+        self.decode = ["Invalid data found"]
+        verify.vmaf_spot_check = broken
+        with self.assertRaises(verify.VerifyError) as cm:
+            self.run_all()
+        self.assertIn("解码校验没过", str(cm.exception))
+
+    def test_decode_exception_wins_when_both_sides_raise(self):
+        """两边都抛异常：报解码那边的，和串行时一样（串行时 VMAF 根本跑不到）。"""
+        def broken_decode(ffmpeg, path):
+            raise OSError("decode spawn failed")
+
+        def broken_spot(*a, abort=None, **kw):
+            abort.wait(5)
+            raise OSError("vmaf ENOSPC")
+
+        verify.decode_errors = broken_decode
+        verify.vmaf_spot_check = broken_spot
+        with self.assertRaises(OSError) as cm:
+            self.run_all()
+        self.assertIn("decode spawn failed", str(cm.exception))
+
+    def test_without_vmaf_the_decode_runs_in_the_foreground(self):
+        """不跑 VMAF 时没东西可并行，也不该打「内存不够」这种误导人的日志。"""
+        self.cfg["verify"]["vmaf_enabled"] = False
+        self.overlap = False
+        self.spot = (None, None, "")
+        logger = logging.getLogger("run-all-test")
+        with self.assertLogs(logger, level="INFO") as logs:
+            logger.info("marker")
+            verify.run_all(FakeTools(), Path("src.mp4"), self.out, self.orig,
+                           self.out_info, self.cfg, log=logger)
+        self.assertFalse(any("内存不够" in m for m in logs.output))
         self.assertEqual(self.calls, ["decode", "vmaf"])
 
-    def test_decode_failure_stops_before_the_expensive_check(self):
+    def test_tight_memory_falls_back_to_decode_first(self):
+        """内存装不下两边同时跑：先解码，不过就不碰 VMAF，和以前一样。"""
+        self.overlap = False
         self.decode = ["Invalid data found"]
         with self.assertRaises(verify.VerifyError) as cm:
             self.run_all()
@@ -492,12 +661,29 @@ class RunAllTests(unittest.TestCase):
         self.assertEqual(self.calls, ["decode", "baseline"],
                          "vmaf must not have run")
 
+    def test_tight_memory_still_runs_both_in_order(self):
+        self.overlap = False
+        self.assertEqual(self.run_all(), (96.0, 95.0))
+        self.assertEqual(self.calls, ["decode", "vmaf"])
+
     def test_source_inherited_decode_errors_do_not_fail_the_run(self):
         self.decode = ["[mp3float @ 0xaaa] Header missing"]
         self.src_decode = ["[mp3float @ 0xbbb] Header missing"]
         mean, worst = self.run_all()
         self.assertAlmostEqual(mean, 96.0)
-        self.assertEqual(self.calls, ["decode", "baseline", "vmaf"])
+        self.assertCountEqual(self.calls, ["decode", "baseline", "vmaf"])
+
+    def test_frame_size_reaches_the_spot_check(self):
+        """VMAF 按分辨率估内存定线程数，抽检得拿到帧的像素数。"""
+        seen = {}
+
+        def spot(*a, pixels=0, **kw):
+            seen["pixels"] = pixels
+            return self.spot
+
+        verify.vmaf_spot_check = spot
+        self.run_all()
+        self.assertEqual(seen["pixels"], 1920 * 1080)
 
     def test_decode_check_can_be_disabled(self):
         self.cfg["verify"]["decode_check"] = False
@@ -576,6 +762,39 @@ class RunAllTests(unittest.TestCase):
     def test_disabled_vmaf_passes(self):
         self.spot = (None, None, "")
         self.assertEqual(self.run_all(), (None, None))
+
+
+class WaitTests(unittest.TestCase):
+    """等后台任务：带超时轮询，但任务自己抛的 TimeoutError 不能当成「还没完」。"""
+
+    def test_stored_timeout_error_is_raised_not_spun_on(self):
+        """ETIMEDOUT 的 OSError 也是 TimeoutError：网络盘卡住时起 ffmpeg 就会
+        拿到它。当成轮询超时的话，worker 会占满一个核永远转下去。"""
+        fut = verify._in_background(self.raise_timeout)
+        t0 = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            verify._wait(fut)
+        self.assertLess(time.monotonic() - t0, 3)
+
+    def test_swallow_returns_none_on_errors(self):
+        fut = verify._in_background(self.raise_timeout)
+        self.assertIsNone(verify._wait(fut, swallow=True))
+
+    def test_swallow_still_lets_interrupts_through(self):
+        def cancelled():
+            raise proc.Cancelled("子进程被中断")
+
+        with self.assertRaises(KeyboardInterrupt):
+            verify._wait(verify._in_background(cancelled), swallow=True)
+
+    def test_result_comes_back(self):
+        self.assertEqual(verify._wait(verify._in_background(lambda: 42)), 42)
+        self.assertIsNone(verify._wait(None))
+
+    @staticmethod
+    def raise_timeout():
+        # 等价于 OSError(errno.ETIMEDOUT, ...)：Python 会把它构造成 TimeoutError
+        raise TimeoutError("Connection timed out")
 
 
 class PilotCheckTests(unittest.TestCase):
@@ -731,6 +950,31 @@ class VmafSpotCheckTests(unittest.TestCase):
         self.assertAlmostEqual(worst, 94.0)
         self.assertEqual(msg, "")
         self.assertEqual(len(self.extracted), 4, "2 segments x ref+dist")
+
+    def test_abort_before_the_first_segment_extracts_nothing(self):
+        stop = threading.Event()
+        stop.set()
+        mean, worst, msg = verify.vmaf_spot_check(
+            FakeTools(), Path("a.mkv"), Path("b.mkv"), 600.0, self.cfg,
+            abort=stop)
+        self.assertIsNone(mean)
+        self.assertIn("提前停下", msg)
+        self.assertEqual(self.extracted, [])
+
+    def test_abort_stops_after_the_current_segment(self):
+        """解码那边判了失败：手上这段量完就停，不再抽下一段。"""
+        stop = threading.Event()
+
+        def score_then_abort(ff, dist, ref, shift=0, **kw):
+            stop.set()
+            return 96.0
+
+        vmaf.measure = score_then_abort
+        mean, _worst, msg = verify.vmaf_spot_check(
+            FakeTools(), Path("a.mkv"), Path("b.mkv"), 600.0, self.cfg,
+            abort=stop)
+        self.assertIsNone(mean)
+        self.assertEqual(len(self.extracted), 2, "only the first segment")
 
     def test_target_rate_is_used_for_every_extraction(self):
         """参考段和产物段都按目标帧率抽，VFR 才不会两套丢帧网格错位。"""

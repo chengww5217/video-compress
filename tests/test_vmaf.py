@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from vcompress import vmaf
 
@@ -269,6 +270,44 @@ class VmafLavfiTests(unittest.TestCase):
         lavfi = vmaf.lavfi(-2)
         self.assertIn("[1:v]trim=start_frame=2,setpts", lavfi)
         self.assertIn("[0:v]setpts", lavfi)
+
+    def test_single_thread_leaves_libvmaf_default(self):
+        self.assertNotIn("n_threads", vmaf.lavfi())
+        self.assertNotIn("n_threads", vmaf.lavfi(0, "", 1))
+
+    def test_threads_go_into_the_filter_options(self):
+        lavfi = vmaf.lavfi(1, vmaf.MODEL_4K, 8)
+        self.assertIn("libvmaf=log_path=vmaf.json:log_fmt=json:"
+                      f"model=version={vmaf.MODEL_4K}:n_threads=8", lavfi)
+
+
+class MeasureThreadTests(unittest.TestCase):
+    """线程数每次现算，按帧大小估内存；模型回退时沿用同一个线程数。"""
+
+    def setUp(self):
+        self.calls = []
+
+    def fake_measure(self, ffmpeg, dist, ref, shift, model, pool, threads=1):
+        self.calls.append((model, threads))
+        if model:
+            raise vmaf.VmafError("no such model")
+        return 95.0
+
+    def test_thread_count_comes_from_the_frame_size(self):
+        with mock.patch.object(vmaf, "_measure", self.fake_measure), \
+                mock.patch.object(vmaf.resources, "vmaf_threads",
+                                  return_value=6) as budget:
+            self.assertEqual(
+                vmaf.measure("ffmpeg", Path("d"), Path("r"), pixels=123), 95.0)
+        budget.assert_called_once_with(123)
+        self.assertEqual(self.calls, [("", 6)])
+
+    def test_model_fallback_keeps_the_thread_count(self):
+        with mock.patch.object(vmaf, "_measure", self.fake_measure), \
+                mock.patch.object(vmaf.resources, "vmaf_threads",
+                                  return_value=4):
+            vmaf.measure("ffmpeg", Path("d"), Path("r"), model=vmaf.MODEL_4K)
+        self.assertEqual(self.calls, [(vmaf.MODEL_4K, 4), ("", 4)])
 
 
 if __name__ == "__main__":

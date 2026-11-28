@@ -10,7 +10,7 @@ from unittest import mock
 
 import helpers
 from helpers import make_cfg, make_info
-from vcompress import caps, cli, power, proc, scratch
+from vcompress import caps, cli, power, proc, resources, scratch
 from vcompress.logfmt import em
 from vcompress.results import ResultStore
 
@@ -141,6 +141,8 @@ class LoggingSetupTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.saved = logging.getLogger().handlers[:]
+        # cli.main 会按真实 ffmpeg 打开多线程 VMAF，别漏给后面的测试
+        self.addCleanup(resources.configure, 0, False)
 
     def tearDown(self):
         root = logging.getLogger()
@@ -250,11 +252,37 @@ class PickTodoTests(unittest.TestCase):
         self.assertEqual((todo, cached), ([], 0))
 
 
+class BusyAccountingTests(unittest.TestCase):
+    """线程预算按「此刻同时在处理几个文件」分，调度那边得把每个文件登记上。"""
+
+    def setUp(self):
+        self.seen = []
+
+    def fake_process(self, ctx, f):
+        self.seen.append(resources._active)
+        return "ok"
+
+    def test_serial_marks_one_file_at_a_time(self):
+        with mock.patch.object(cli.pipeline, "process_file", self.fake_process):
+            cli._run_serial(None, [Path("a"), Path("b")])
+        self.assertEqual(self.seen, [1, 1])
+        self.assertEqual(resources._active, 0)
+
+    def test_parallel_marks_every_running_file(self):
+        with mock.patch.object(cli.pipeline, "process_file", self.fake_process):
+            cli._run_parallel(None, [Path("a"), Path("b"), Path("c")], 2)
+        self.assertEqual(len(self.seen), 3)
+        self.assertTrue(all(1 <= n <= 2 for n in self.seen), self.seen)
+        self.assertEqual(resources._active, 0)
+
+
 class MainEarlyExitTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.saved = logging.getLogger().handlers[:]
+        # cli.main 会按真实 ffmpeg 打开多线程 VMAF，别漏给后面的测试
+        self.addCleanup(resources.configure, 0, False)
 
     def tearDown(self):
         root = logging.getLogger()
@@ -366,6 +394,8 @@ class MainShutdownTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.saved = logging.getLogger().handlers[:]
+        # cli.main 会按真实 ffmpeg 打开多线程 VMAF，别漏给后面的测试
+        self.addCleanup(resources.configure, 0, False)
         self.cfg_path = self.root / "config.toml"
         (self.root / "clip.mp4").write_bytes(b"x" * (30 * 1024 * 1024))
         self.commands = []

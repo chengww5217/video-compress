@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import (config, encode, files, logfmt, pipeline, power, probe, proc,
-               results, scratch)
+               resources, results, scratch)
 from .caps import Caps
 from .logfmt import em
 from .pipeline import RunContext, RunStats
@@ -194,9 +194,16 @@ def _pick_todo(files_found, store: ResultStore, force: bool,
     return todo, cached
 
 
+def _process(ctx: RunContext, f: Path) -> str:
+    # 线程预算按「此刻同时在处理几个文件」分：--workers 4 的批次收尾只剩
+    # 一个文件时，那个文件该拿到整台机器
+    with resources.busy():
+        return pipeline.process_file(ctx, f)
+
+
 def _run_serial(ctx: RunContext, todo) -> None:
     for f in todo:
-        pipeline.process_file(ctx, f)
+        _process(ctx, f)
 
 
 def _run_parallel(ctx: RunContext, todo, workers: int) -> None:
@@ -204,7 +211,7 @@ def _run_parallel(ctx: RunContext, todo, workers: int) -> None:
     # 卡在等编码结束上，terminate_all 永远排不到。
     ex = ThreadPoolExecutor(max_workers=workers)
     try:
-        futures = [ex.submit(pipeline.process_file, ctx, f) for f in todo]
+        futures = [ex.submit(_process, ctx, f) for f in todo]
         for fut in as_completed(futures):
             fut.result()
     except BaseException:
@@ -365,6 +372,16 @@ def main(argv=None) -> int:
 
     # 只有真正串行执行时进度条才不会被别的文件的输出打断
     serial = workers <= 1 or len(todo) <= 1
+
+    resources.configure(
+        vmaf_threads=int(cfg["verify"]["vmaf_threads"]),
+        vmaf_threads_supported=caps.vmaf_threads_supported)
+    if resources.explicit_threads_ignored() and "libvmaf" in caps.filters:
+        log.warning(f"配置了 [verify] vmaf_threads = "
+                    f"{cfg['verify']['vmaf_threads']}，但这个 ffmpeg 的 libvmaf "
+                    f"不支持 n_threads，VMAF 只能单线程跑")
+    log.debug("机器资源：" + resources.describe(
+        1 if serial else min(workers, len(todo))))
 
     ctx = RunContext(
         cfg=cfg,

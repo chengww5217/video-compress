@@ -8,11 +8,13 @@
 added_decode_errors()。
 """
 
+import concurrent.futures
 import re
+import threading
 from collections import Counter
 from pathlib import Path
 
-from . import encode, proc, scratch, vmaf
+from . import encode, proc, resources, scratch, vmaf
 from .logfmt import em
 from .util import fmt_size, fmt_size_change, to_float, to_int
 
@@ -346,21 +348,23 @@ def _fmt_segments(records) -> str:
 
 
 def _score_segment(tools, ref: Path, dist: Path, threshold: float,
-                   index: int, start: float, log=None, model: str = "") -> float:
+                   index: int, start: float, log=None, model: str = "",
+                   pixels: int = 0) -> float:
     """量一段的 VMAF；分数异常低时先确认不是错帧量出来的假警报。
 
     抽段边界、VFR 片源、时间戳精度都可能让参考段和待测段差一帧，逐帧比
     出来的分数会崩到 30~60。前后各挪一帧再量，如果分数立刻回到正常水平，
     说明是对齐问题而不是画质问题，取对齐后的分数。
     """
-    score = vmaf.measure(tools.ffmpeg, dist, ref, model=model, log=log)
+    score = vmaf.measure(tools.ffmpeg, dist, ref, model=model, log=log,
+                         pixels=pixels)
     if score >= threshold:
         return score
     best, best_shift = score, 0
     for shift in (1, -1):
         try:
             alt = vmaf.measure(tools.ffmpeg, dist, ref, shift,
-                               model=model, log=log)
+                               model=model, log=log, pixels=pixels)
         except vmaf.VmafError:
             continue
         if alt > best:
@@ -376,11 +380,15 @@ def _score_segment(tools, ref: Path, dist: Path, threshold: float,
 
 def vmaf_spot_check(tools, orig: Path, compressed: Path, duration: float,
                     cfg, log=None, fps: float = 0.0, rate: str = "",
-                    lossless_codec: str = "libx264", model: str = ""):
+                    lossless_codec: str = "libx264", model: str = "",
+                    pixels: int = 0, abort=None):
     """返回 (均值, 最低段, 失败原因)；量不出来时前两个是 None。
 
     最低段也要带出去：自适应校验想按 target_vmaf 复核，[verify] 的单段下限
     是另一套更松的口径，调用方需要原始数据。
+
+    abort 是一个 threading.Event：和解码校验同时跑时，解码那边已经判了失败，
+    这边量完手上这一段就停，不再白抽剩下的段。
     """
     vcfg = cfg["verify"]
     if not vcfg.get("vmaf_enabled", True):
@@ -399,6 +407,8 @@ def vmaf_spot_check(tools, orig: Path, compressed: Path, duration: float,
     with scratch.temp_dir(prefix="vcvmaf_") as td:
         root = Path(td)
         for i, start in enumerate(starts):
+            if abort is not None and abort.is_set():
+                return None, None, "解码校验已经没过，VMAF 抽检提前停下"
             ref = root / f"ref{i}.mkv"
             dist = root / f"dist{i}.mkv"
             if log:
@@ -409,7 +419,7 @@ def vmaf_spot_check(tools, orig: Path, compressed: Path, duration: float,
                 vmaf.extract_segment(tools.ffmpeg, compressed, start,
                                      seconds, dist, lossless_codec, rate=rate)
                 score = _score_segment(tools, ref, dist, threshold, i + 1,
-                                       start, log, model)
+                                       start, log, model, pixels)
                 if log:
                     log.debug(f"[校验] 第 {i + 1} 段（{start:.1f}s 处）VMAF {score:.2f}")
                 records.append((start, score))
@@ -438,7 +448,8 @@ def vmaf_spot_check(tools, orig: Path, compressed: Path, duration: float,
 def pilot_check(tools, src: Path, duration: float, enc_cfg: dict, crf: float,
                 cfg, log=None, lossless_codec: str = "libx264",
                 model: str = "", fps: float = 0.0, rate: str = "",
-                mean_threshold: float = None, min_segment: float = None):
+                mean_threshold: float = None, min_segment: float = None,
+                pixels: int = 0):
     """全片编码前，用抽检窗口把选中的 CRF 预演一遍。
 
     搜索只抽 8s 窗口，硬场景可能刚好落在窗口之间；日志里多个文件都是搜索
@@ -484,7 +495,7 @@ def pilot_check(tools, src: Path, duration: float, enc_cfg: dict, crf: float,
                 encode.encode_sample(tools.ffmpeg, ref, crf, enc_cfg, dist)
                 total_bytes += dist.stat().st_size
                 score = _score_segment(tools, ref, dist, threshold, i + 1,
-                                       start, log, model)
+                                       start, log, model, pixels)
             finally:
                 dist.unlink(missing_ok=True)
             if log:
@@ -508,23 +519,91 @@ def pilot_check(tools, src: Path, duration: float, enc_cfg: dict, crf: float,
     return mean, worst, bitrate, ""
 
 
+def _decode_failure(errs) -> str:
+    return "解码校验没过：" + "；".join(errs[:3])
+
+
+def frame_pixels(info) -> int:
+    """一帧多少像素，给 VMAF 按内存余量定线程数用；读不出来返回 0。"""
+    return to_int(getattr(info, "width", 0)) * to_int(getattr(info, "height", 0))
+
+
+def _decode_job(ffmpeg: str, out: Path, src: Path, log, stop_vmaf):
+    """后台的解码校验。判了失败、或者自己出了异常，都让 VMAF 那边尽早停下：
+    结论已经由解码定了，剩下的段白抽。"""
+    try:
+        errs = added_decode_errors(ffmpeg, out, src, log=log)
+    except BaseException:
+        stop_vmaf.set()
+        raise
+    if errs:
+        stop_vmaf.set()
+    return errs
+
+
+def _in_background(fn, *args) -> concurrent.futures.Future:
+    """在后台线程里跑 fn，返回 Future；异常（包括中断）原样存进 Future。
+
+    守护线程：中断退出时它手上的 ffmpeg 已经被 terminate_all 杀掉，不能让
+    解释器退出时还去等它。
+    """
+    fut = concurrent.futures.Future()
+
+    def run():
+        if not fut.set_running_or_notify_cancel():
+            return
+        try:
+            fut.set_result(fn(*args))
+        except BaseException as e:  # noqa: BLE001 - 原样交给等结果的一方
+            fut.set_exception(e)
+
+    threading.Thread(target=run, name="vc-decode-check", daemon=True).start()
+    return fut
+
+
+def _wait(fut, swallow: bool = False):
+    """等后台任务的结果。
+
+    带超时一轮轮地等，而不是一直阻塞在 result() 上：有的平台上阻塞在锁上的
+    主线程收不到 Ctrl+C，串行模式下校验又正好跑在主线程里。
+    """
+    if fut is None:
+        return None
+    # 不能拿 result(timeout) 抛的 TimeoutError 判断「还没完」：任务自己抛出的
+    # TimeoutError（含 errno 是 ETIMEDOUT 的 OSError，比如网络盘卡住）是同一个
+    # 类，那样会把一个早就失败的任务当成没跑完，永远空转下去
+    while not concurrent.futures.wait([fut], timeout=0.5).done:
+        pass
+    try:
+        return fut.result()
+    except Exception:
+        if swallow:
+            return None
+        raise
+
+
 def run_all(tools, src: Path, out: Path, orig_info, out_info, cfg,
             log=None, lossless_codec: str = "libx264",
             vmaf_available: bool = True, max_growth_ratio: float = 0.0):
     """跑完整校验链，任何硬失败抛 VerifyError；返回 (VMAF 均值, 最低段)。
 
-    两个值都可能为 None（这个构建量不了 VMAF 时）。顺序是按代价排的，越便宜的
-    越先跑：
+    两个值都可能为 None（这个构建量不了 VMAF 时）。顺序是按代价排的：
 
     1. 时长 / 分辨率 / 流数量 / 体积 / 色彩与 HDR 元数据——只比 ffprobe 已经读
        出来的字段加一次 stat()，白给；
-    2. 解码校验——把产物整个解一遍（产物报错时还要再解一遍源做基线），实测一部
-       电影十几分钟；
-    3. VMAF 抽检——抽无损片段再逐帧打分，最贵。
+    2. 解码校验和 VMAF 抽检同时跑。解码校验把产物整个解一遍（产物报错时还要
+       再解一遍源做基线），实测一部 1440p 电影约 7 分钟、只用到三四个核；VMAF
+       抽检抽无损片段再逐帧打分。两边互不依赖，串着跑等于让大半个 CPU 闲着。
 
-    第 1 步必须排在解码前面：体积没比源文件小、时长差太多这类结论，光看元数据
-    就能下，没有理由先花十几分钟解码。实际踩过一次，一个 AV1 产物比 h264 源还
-    大，判它出局之前先白解了一遍全片。
+    第 1 步必须排在后面两步前面：体积没比源文件小、时长差太多这类结论，光看
+    元数据就能下，没有理由先花十几分钟解码。实际踩过一次，一个 AV1 产物比 h264
+    源还大，判它出局之前先白解了一遍全片。
+
+    第 2 步的结论和串行时完全一样：两边都不过时报解码的错（以前解码不过就根本
+    不会跑 VMAF）。解码先判了失败或出了异常，VMAF 量完手上那段就停；VMAF 先判了
+    失败或出了异常，仍等解码出结论——解码的错优先，而且它不算永久失败，下次
+    还会重试。可用内存装不下两边同时跑时（4 GB 的机器压 4K），退回串行：先解码，
+    不过就不碰 VMAF。
 
     体积/收益和「分数量出来了但没达标」都抛 PermanentVerifyError：同样的片源
     和配置重跑必然同样结论，调用方据此让它下次直接跳过，而不是再烧几小时得到
@@ -550,19 +629,53 @@ def run_all(tools, src: Path, out: Path, orig_info, out_info, cfg,
     if not ok:
         raise VerifyError(msg)
 
+    pixels = frame_pixels(orig_info)
+    stop_vmaf = threading.Event()
+    decode_job = None
     if cfg["verify"].get("decode_check", True):
-        errs = added_decode_errors(tools.ffmpeg, out, src, log=log)
+        vmaf_on = cfg["verify"].get("vmaf_enabled", True) and vmaf_available
+        if vmaf_on and resources.decode_overlap_ok(pixels):
+            decode_job = _in_background(_decode_job, tools.ffmpeg, out, src,
+                                        log, stop_vmaf)
+        else:
+            # 内存装不下两边同时跑（或者根本不跑 VMAF）：先解码，不过就不碰 VMAF
+            if vmaf_on and log:
+                log.info(f"[校验] {em(src.name)}：可用内存不够让解码和 VMAF "
+                         f"同时跑，先解码再抽检")
+            errs = added_decode_errors(tools.ffmpeg, out, src, log=log)
+            if errs:
+                raise VerifyError(_decode_failure(errs))
+    try:
+        mean, worst, msg = vmaf_spot_check(
+            tools, src, out, orig_info.duration, cfg, log=log,
+            fps=getattr(orig_info, "encode_fps", orig_info.fps),
+            rate=getattr(orig_info, "encode_rate", ""),
+            lossless_codec=lossless_codec,
+            model=vmaf_model(orig_info, cfg),
+            pixels=pixels,
+            abort=stop_vmaf)
+    except KeyboardInterrupt:
+        # 中断：杀掉所有 ffmpeg（调用方也会再杀一遍），不等解码出结论。但要给
+        # 后台线程一两秒收尸：Windows 上进程被杀不是立刻生效，它还开着产物时
+        # 调用方去删临时文件会撞上共享冲突，留下一个删不掉的 .tmp.mkv
+        if decode_job is not None:
+            proc.terminate_all()
+            concurrent.futures.wait([decode_job], timeout=2)
+        raise
+    except BaseException as exc:
+        # 别的意外：先让解码收完尾，免得下一个文件已经开工了，这边还有一个
+        # 全片解码在后台跑。解码判了失败、或者自己也出了异常，都报解码那边的
+        # 结论，和串行时一样
+        errs = _wait(decode_job, swallow=True)
         if errs:
-            raise VerifyError("解码校验没过：" + "；".join(errs[:3]))
+            raise VerifyError(_decode_failure(errs)) from exc
+        if decode_job is not None and decode_job.exception() is not None:
+            raise decode_job.exception() from exc
+        raise
+    errs = _wait(decode_job)
+    if errs:
+        raise VerifyError(_decode_failure(errs))
 
-    mean, worst, msg = vmaf_spot_check(tools, src, out, orig_info.duration,
-                                       cfg, log=log,
-                                       fps=getattr(orig_info, "encode_fps",
-                                                   orig_info.fps),
-                                       rate=getattr(orig_info, "encode_rate",
-                                                   ""),
-                                       lossless_codec=lossless_codec,
-                                       model=vmaf_model(orig_info, cfg))
     if msg and mean is None:
         # 「量不出来」分两种，后果差了一个量级：
         #

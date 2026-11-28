@@ -118,6 +118,10 @@ vmaf_sample_seconds = 20   # 每段多长
 vmaf_threshold = 93.0      # 各段均值的下限（段内取调和平均，跨段取算术平均）
 vmaf_min_segment = 90.0    # 单段下限，防止一段崩掉被均值掩盖；0 = 关掉
 vmaf_4k_model = true       # 4K 源换用 vmaf_4k 模型（搜索与抽检共用这个开关）
+# libvmaf 打分线程数（搜索、预演、抽检共用）。0 = 自动：按可用 CPU（认 CPU 亲和性
+# 和容器配额）÷ 同时在处理的文件数、可用内存和分辨率定，最多 8 个；写正数就原样用，
+# 不再按内存收紧
+vmaf_threads = 0
 keep_failed_output = false # 校验没过时把产物留成 .failed.mkv 而不是删掉
 
 [run]

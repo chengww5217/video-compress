@@ -28,7 +28,8 @@ class CrfChoice:
 
 
 def _probe_crf(tools, refs: list, crf, enc_cfg: dict, root: Path,
-               target: float, model: str, log, label: str = "搜索") -> tuple:
+               target: float, model: str, log, label: str = "搜索",
+               pixels: int = 0) -> tuple:
     """在所有样本段上试这个 CRF，返回 (最差段分数, 样本总字节, 量过的段数)。
 
     取最差而不是平均：平均分能被好段抬起来，而观感是由最差处决定的。某段已经
@@ -43,7 +44,8 @@ def _probe_crf(tools, refs: list, crf, enc_cfg: dict, root: Path,
         try:
             encode.encode_sample(tools.ffmpeg, ref, crf, enc_cfg, sample)
             size = sample.stat().st_size
-            score = vmaf.measure(tools.ffmpeg, sample, ref, model=model, log=log)
+            score = vmaf.measure(tools.ffmpeg, sample, ref, model=model,
+                                 log=log, pixels=pixels)
         finally:
             sample.unlink(missing_ok=True)
         total_bytes += size
@@ -77,7 +79,8 @@ def _sample_bitrate(total_bytes: int, span: float, segments: int) -> int:
 def pick_crf(tools, src: Path, duration: float, enc_cfg: dict, ad_cfg: dict,
              log, lossless_codec: str = "libx264",
              model: str = "", fps: float = 0.0,
-             rate: str = "", label: str = "搜索") -> "CrfChoice | None":
+             rate: str = "", label: str = "搜索",
+             pixels: int = 0) -> "CrfChoice | None":
     target = to_float(ad_cfg.get("target_vmaf"), 95.0)
     # 录取线 = 目标 + 余量：4 段 × 10s 的样本外推到一两小时的全片，波动
     # ±0.5 分是常态。贴线（95.02 vs 95.0）的 CRF 不收，自动降一档，不把宝
@@ -110,7 +113,8 @@ def pick_crf(tools, src: Path, duration: float, enc_cfg: dict, ad_cfg: dict,
         while hi - lo > step:
             mid = search_midpoint(lo, hi, step)
             score, sample_bytes, measured = _probe_crf(
-                tools, refs, mid, enc_cfg, root, accept, model, log, label)
+                tools, refs, mid, enc_cfg, root, accept, model, log, label,
+                pixels)
             log.info(f"[{label}] {em(src.name)} crf={em(encode.fmt_crf(mid))}："
                      f"最差段 VMAF {em(f'{score:.2f}')}（目标 {goal}）")
             if score >= accept:
@@ -121,7 +125,8 @@ def pick_crf(tools, src: Path, duration: float, enc_cfg: dict, ad_cfg: dict,
                 hi = mid
         if best is None:
             score, sample_bytes, measured = _probe_crf(
-                tools, refs, lo, enc_cfg, root, target, model, log, label)
+                tools, refs, lo, enc_cfg, root, target, model, log, label,
+                pixels)
             if score < target:
                 log.warning(
                     f"{em(src.name)}：连 crf={encode.fmt_crf(lo)} 都只有 VMAF "

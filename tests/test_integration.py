@@ -434,6 +434,38 @@ class IntegrationTests(unittest.TestCase):
                            "misaligned sampling would collapse the score")
         self.assertEqual(msg, "")
 
+    def test_l2_multithreaded_vmaf_scores_like_single_threaded(self):
+        """n_threads 只该让 VMAF 变快：分数变了，搜索和校验就不是同一把尺子了。"""
+        from vcompress import caps, resources, vmaf
+
+        tools = Tools({"ffmpeg": "", "ffprobe": ""})
+        built = caps.Caps.probe(tools.ffmpeg)
+        if not built.vmaf_threads_supported:
+            self.skipTest("ffmpeg build has no multithreaded libvmaf")
+        self.addCleanup(resources.configure, 0, False)
+
+        ref = self.root / "mt_ref.mkv"
+        dist = self.root / "mt_dist.mkv"
+        subprocess.run(
+            [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc2=duration=3:size=320x180:rate=25",
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "0",
+             str(ref)],
+            check=True, capture_output=True, timeout=180,
+        )
+        subprocess.run(
+            [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(ref), "-c:v", "libx264", "-preset", "ultrafast",
+             "-crf", "30", str(dist)],
+            check=True, capture_output=True, timeout=180,
+        )
+        resources.configure(0, vmaf_threads_supported=False)
+        single = vmaf.measure(tools.ffmpeg, dist, ref)
+        resources.configure(vmaf_threads=4, vmaf_threads_supported=True)
+        threaded = vmaf.measure(tools.ffmpeg, dist, ref)
+        self.assertLess(single, 99.0, "the clip must actually be distorted")
+        self.assertAlmostEqual(single, threaded, places=6)
+
     def test_n_fractional_fps_sampling_survives_timestamp_rounding(self):
         """23.976fps + matroska 毫秒时间戳：切点压在帧边界上会错帧，分数假崩。
 

@@ -177,6 +177,13 @@ class ValidationTests(unittest.TestCase):
         self.assert_rejected({"adaptive": {"crf_min": 40, "crf_max": 20}},
                              "crf_min 必须小于 crf_max")
 
+    def test_negative_vmaf_threads_is_rejected(self):
+        self.assert_rejected({"verify": {"vmaf_threads": -1}},
+                             "vmaf_threads", "自动")
+
+    def test_vmaf_threads_defaults_to_auto(self):
+        self.assertEqual(config.DEFAULTS["verify"]["vmaf_threads"], 0)
+
     def test_empty_tag_marker_is_rejected(self):
         self.assert_rejected({"skip": {"tag_marker": "  "}}, "tag_marker")
 

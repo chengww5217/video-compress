@@ -126,6 +126,10 @@ DEFAULTS = {
         "vmaf_threshold": 93.0,
         "vmaf_min_segment": 90.0,
         "vmaf_4k_model": True,
+        # libvmaf 打分开几个线程（搜索、预演、抽检共用）。0 = 自动：按可用
+        # CPU（认亲和性和容器配额）÷ 同时在处理的文件数、可用内存和分辨率定，
+        # 最多 8 个
+        "vmaf_threads": 0,
         "keep_failed_output": False,
     },
     "run": {
@@ -330,6 +334,8 @@ def _check_semantics(cfg: dict, errors: list):
                       "单段下限是用来抓某一段崩掉的，不该比均值门槛还严")
     if int(vf["vmaf_segments"]) < 1:
         errors.append("[verify] vmaf_segments 至少是 1")
+    if int(vf["vmaf_threads"]) < 0:
+        errors.append("[verify] vmaf_threads 不能是负数（写 0 表示自动）")
     if int(ad["sample_count"]) != int(vf["vmaf_segments"]):
         errors.append(
             "[adaptive] sample_count 必须等于 [verify] vmaf_segments："

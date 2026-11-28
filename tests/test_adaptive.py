@@ -154,12 +154,21 @@ class PickCrfMarginTests(unittest.TestCase):
         Path(out).write_bytes(b"x" * 1000)
 
     def fake_score(self, ff, dist, ref, shift=0, **kw):
+        self.pixels_seen = kw.get("pixels")
         crf = self.last_crf
         if crf <= 31:
             return 95.5
         if crf <= 32:
             return 95.02
         return 94.0
+
+    def test_frame_size_reaches_every_measurement(self):
+        """VMAF 按帧大小估内存定线程数，搜索里的每次打分都得带上它。"""
+        cfg = make_cfg()
+        adaptive.pick_crf(helpers.FakeTools(), self.root / "a.mp4", 600.0,
+                          cfg["encode"]["av1"], cfg["adaptive"], self.log,
+                          pixels=2560 * 1440)
+        self.assertEqual(self.pixels_seen, 2560 * 1440)
 
     def pick(self, margin):
         cfg = make_cfg()

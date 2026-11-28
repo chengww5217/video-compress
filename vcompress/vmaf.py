@@ -8,7 +8,7 @@
 import json
 from pathlib import Path
 
-from . import proc, scratch
+from . import proc, resources, scratch
 from .util import to_int
 
 
@@ -180,7 +180,7 @@ def _pooled_score(data: dict, pool: str = "harmonic_mean") -> float:
     raise VmafError("libvmaf 的输出里没有汇总分数")
 
 
-def lavfi(shift: int = 0, model: str = "") -> str:
+def lavfi(shift: int = 0, model: str = "", threads: int = 1) -> str:
     """libvmaf 滤镜链：两路都按帧号重编时间戳，逐帧对齐后再比。
 
     framesync 按时间戳配对，两个片段的 pts 网格哪怕整体差 1ms 都会错配；
@@ -189,12 +189,17 @@ def lavfi(shift: int = 0, model: str = "") -> str:
     「分数低是不是因为错了一帧」。
 
     model 给定时切换 VMAF 模型（默认模型按 1080p 观看条件训练）。
+
+    threads > 1 时多线程打分。libvmaf 的 n_threads 默认是 0，也就是单线程；
+    逐帧特征按帧并行算，分数和单线程一模一样（实测到小数点后 6 位）。
     """
     d_trim = f"trim=start_frame={shift}," if shift > 0 else ""
     r_trim = f"trim=start_frame={-shift}," if shift < 0 else ""
     opts = "log_path=vmaf.json:log_fmt=json"
     if model:
         opts += f":model=version={model}"
+    if threads > 1:
+        opts += f":n_threads={int(threads)}"
     return (
         f"[0:v]{d_trim}setpts=N/FR/TB[d];"
         f"[1:v]{r_trim}setpts=N/FR/TB[r];"
@@ -203,32 +208,39 @@ def lavfi(shift: int = 0, model: str = "") -> str:
 
 
 def measure(ffmpeg: str, distorted: Path, reference: Path, shift: int = 0,
-            model: str = "", pool: str = "harmonic_mean", log=None):
+            model: str = "", pool: str = "harmonic_mean", log=None,
+            pixels: int = 0):
     """量一对片段的 VMAF；指定的模型加载不了时退回默认模型。
 
     退回这一步是必要的：模型名不被认识时 libvmaf 直接报错退出，而校验链把
     「libvmaf 用不了」当成告警放过——4K 片源会因此全部跳过画质门槛。
+
+    pixels 是一帧的像素数，用来按内存余量定线程数（见 resources.vmaf_threads）。
+    线程数每次现算：并发的另一个文件可能刚开始吃内存。
     """
+    threads = resources.vmaf_threads(pixels)
     try:
-        return _measure(ffmpeg, distorted, reference, shift, model, pool)
+        return _measure(ffmpeg, distorted, reference, shift, model, pool,
+                        threads)
     except VmafError:
         if not model:
             raise
         if log:
             log.warning(f"这个构建里没有 libvmaf 模型 {model}，"
                         f"回退到默认模型")
-        return _measure(ffmpeg, distorted, reference, shift, "", pool)
+        return _measure(ffmpeg, distorted, reference, shift, "", pool,
+                        threads)
 
 
 def _measure(ffmpeg: str, distorted: Path, reference: Path, shift: int,
-             model: str, pool: str):
+             model: str, pool: str, threads: int = 1):
     with scratch.temp_dir(prefix="vcvmaf_") as td:
         log_path = Path(td) / "vmaf.json"
         cmd = [
             ffmpeg, "-hide_banner", "-nostats",
             "-i", str(distorted),
             "-i", str(reference),
-            "-lavfi", lavfi(shift, model),
+            "-lavfi", lavfi(shift, model, threads),
             "-f", "null", "-",
         ]
         rc, _out, err = proc.run_managed(cmd, cwd=td)
