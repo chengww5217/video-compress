@@ -233,6 +233,30 @@ def _parse_speed(line: str):
         return None
 
 
+class _SpeedMeter:
+    """把 out_time 的增量换算成编码速度（媒体秒 / 墙钟秒）。
+
+    ffmpeg 每 0.5 秒刷一次进度，但编码器（尤其 SVT-AV1）会攒一批帧再
+    一起吐出来，out_time 常常先停几拍再跳。分母必须用上次 out_time
+    真正前进的时刻；若用每次进度刷新的时刻，跳变会被当成半秒干完，
+    速度虚高好几倍，ETA 也跟着严重偏乐观。
+    """
+
+    def __init__(self, start: float):
+        self.last_time = start
+        self.last_pos = 0.0
+        self.speed = 0.0
+
+    def update(self, now: float, pos: float) -> float:
+        if pos <= self.last_pos or now <= self.last_time:
+            return self.speed
+        inst = (pos - self.last_pos) / (now - self.last_time)
+        self.speed = inst if self.speed <= 0 else 0.5 * self.speed + 0.5 * inst
+        self.last_time = now
+        self.last_pos = pos
+        return self.speed
+
+
 def _drain(stream, sink) -> None:
     """把子进程 stderr 持续读走，防止管道写满后双向阻塞。"""
     try:
@@ -255,10 +279,7 @@ def run_encode(cmd: list, total_duration: float, progress_cb=None) -> None:
     err_thread = threading.Thread(target=_drain, args=(process.stderr, err_tail),
                                   daemon=True)
     err_thread.start()
-    start = time.monotonic()
-    last_time = start
-    last_pos = 0.0
-    last_speed = 0.0
+    meter = _SpeedMeter(time.monotonic())
     time_key = None
     try:
         for raw in process.stdout:
@@ -271,20 +292,15 @@ def run_encode(cmd: list, total_duration: float, progress_cb=None) -> None:
                 time_key = key
             elif key != time_key:
                 continue
-            now = time.monotonic()
-            if pos > last_pos and now > last_time:
-                inst = (pos - last_pos) / (now - last_time)
-                last_speed = 0.5 * last_speed + 0.5 * inst
-            last_time = now
-            last_pos = pos
+            speed = meter.update(time.monotonic(), pos)
             if progress_cb:
                 if total_duration > 0:
                     pct = min(99.9, pos / total_duration * 100)
                     remaining = max(0.0, total_duration - pos)
-                    eta = remaining / last_speed if last_speed > 0 else 0.0
-                    progress_cb(pct, eta, last_speed)
+                    eta = remaining / speed if speed > 0 else 0.0
+                    progress_cb(pct, eta, speed)
                 else:
-                    progress_cb(None, pos, last_speed)
+                    progress_cb(None, pos, speed)
         rc = process.wait()
     except BaseException:
         try:

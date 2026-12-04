@@ -173,6 +173,28 @@ class ParseProgressTests(unittest.TestCase):
         self.assertIsNone(encode._parse_speed("speed=N/A"))
         self.assertIsNone(encode._parse_speed("frame=60"))
 
+class SpeedMeterTests(unittest.TestCase):
+    """out_time 停顿后再跳时，分母要用真正前进的间隔。"""
+
+    def test_bursty_out_time_does_not_inflate_speed(self):
+        meter = encode._SpeedMeter(0.0)
+        pos = 0.0
+        for burst in range(2):
+            # 3 秒里每 0.5s 刷一次进度，out_time 一直不动
+            for tick in range(6):
+                meter.update(burst * 3.0 + (tick + 1) * 0.5, pos)
+            # 第 3 秒一次吐出 0.384s 的帧，真实速度 0.128x
+            pos += 0.384
+            meter.update((burst + 1) * 3.0, pos)
+        self.assertAlmostEqual(meter.speed, 0.128, places=6)
+
+    def test_steady_progress_tracks_speed(self):
+        meter = encode._SpeedMeter(0.0)
+        for i in range(1, 11):
+            meter.update(i * 0.5, i * 1.0)
+        self.assertAlmostEqual(meter.speed, 2.0)
+
+
 class ProgressCallbackTests(unittest.TestCase):
     """ffmpeg 每次刷新会同时发 out_time_us / out_time_ms / out_time，
     认多个键就会让同一个时刻回调多次：进度条重画、速度平滑被污染。"""
@@ -201,6 +223,25 @@ class ProgressCallbackTests(unittest.TestCase):
                           lambda pct, eta, spd: calls.append(pct))
         self.assertEqual(len(calls), 1)
         self.assertAlmostEqual(calls[0], 50.0)
+
+    def test_bursty_subprocess_speed_is_not_inflated(self):
+        script = (
+            "import sys, time\n"
+            "def tick(pos, n):\n"
+            "    for _ in range(n):\n"
+            "        sys.stdout.write('out_time_us=%d\\n' % int(pos * 1e6))\n"
+            "        sys.stdout.flush()\n"
+            "        time.sleep(0.05)\n"
+            "tick(0.0, 10)\n"
+            "tick(0.5, 10)\n"
+            "tick(1.0, 10)\n"
+        )
+        speeds = []
+        encode.run_encode([sys.executable, "-u", "-c", script], 10.0,
+                          lambda pct, eta, spd: speeds.append(spd))
+        # 位置每 0.5 秒才前进 0.5 秒，真实速度约 1x；旧实现会算成 ~10x
+        self.assertTrue(speeds)
+        self.assertLess(max(speeds[10:]), 2.0, speeds)
 
 class RunEncodeStderrTests(unittest.TestCase):
     """子进程往 stderr 猛写时 run_encode 不能卡死（旧实现会死锁）。"""
