@@ -397,6 +397,13 @@ def check_color(orig_info, out_info, cfg):
         after = getattr(out_info, attr, "") or ""
         if not before:
             continue
+        if (attr == "color_space" and before == encode.RGB_MATRIX
+                and not (encode.identity_matrix_allowed(orig_info.pix_fmt)
+                         and encode.identity_matrix_allowed(out_info.pix_fmt))):
+            # identity 矩阵只允许 4:4:4：源把 gbr 标在 4:2:0/4:2:2 上本来就
+            # 不合法；或者源是 4:4:4、编码器却只吃 4:2:0，同样装不下。
+            # 两种情况编码时都已主动清掉，不算色彩退化。
+            continue
         if after != before:
             problems.append(f"{label} {before} -> {after or '未标注'}")
     before_hdr = set(getattr(orig_info, "hdr_metadata", ()) or ())

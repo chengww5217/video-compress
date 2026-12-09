@@ -250,9 +250,10 @@ def _remux_reencode(ctx: RunContext, src: Path, info) -> str:
 
 
 def _encoder_cfg(ctx: RunContext, info) -> dict:
-    """当前编码器配置 + 按源像素格式决定的 -pix_fmt。"""
+    """当前编码器配置 + 按源像素格式决定的 -pix_fmt/色彩修正。"""
     supported = caps.encoder_pix_fmts(ctx.tools.ffmpeg, ctx.enc_cfg["codec"])
-    return caps.with_pix_fmt(ctx.enc_cfg, info.pix_fmt, supported, log)
+    cfg = caps.with_pix_fmt(ctx.enc_cfg, info.pix_fmt, supported, log)
+    return encode.fix_color_matrix(cfg, info, log)
 
 
 def _bpp_pilot(ctx: RunContext, src: Path, info,
@@ -383,7 +384,7 @@ def _encode(ctx: RunContext, src: Path, info, tmp: Path,
         tracks.subtitle_args(info, ctx.out_ext),
         ctx.marker,
         info.comment,
-        encode.color_args(info),
+        encode.color_args(info, enc_cfg),
         rate=info.encode_rate,
     )
     log.info(f"[编码] {em(src.name)}：crf={em(encode.fmt_crf(crf))}"
@@ -550,6 +551,7 @@ def _remux_gop(ctx: RunContext, src: Path, info) -> str:
         supported = caps.encoder_pix_fmts(ctx.tools.ffmpeg,
                                           ctx.enc_cfg["codec"])
         enc_cfg = caps.with_pix_fmt(ctx.enc_cfg, info.pix_fmt, supported, log)
+        enc_cfg = encode.fix_color_matrix(enc_cfg, info, log)
         enc_cfg = remux.bound_keyint_cfg(enc_cfg, info.encode_fps, gap_s)
 
         if not (ctx.adaptive_enabled and info.duration > 0):
@@ -616,7 +618,7 @@ def _remux_gop(ctx: RunContext, src: Path, info) -> str:
             tracks.subtitle_args(info, ctx.out_ext),
             ctx.remux_marker,
             info.comment,
-            encode.color_args(info),
+            encode.color_args(info, enc_cfg),
             rate=info.encode_rate,
         )
         t0 = time.monotonic()

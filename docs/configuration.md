@@ -131,7 +131,7 @@ DTS-HD MA / DTS:X 在 ffprobe 里 `codec_name` 也是 `dts`，只能靠 `profile
 
 VMAF 抽检的判定细节、色彩/HDR 比对原理见 [architecture.md](architecture.md#校验)，`keep_failed_output` 见下。
 
-`color_check`（默认开）比对 `color_primaries`/`color_transfer`/`color_space`/`color_range` 四项，以及 HDR10 母版信息（mastering display / content light level）、HDR10+、Dolby Vision RPU 是否还在。这项不能交给 VMAF：元数据丢了但像素值不变时 VMAF 照样打 99 分，播放器却会把 BT.2020/PQ 的片子按 SDR 显示，画面发灰——那不是"视觉无损"。源本身没标的项不作要求（编码器补默认值不算退化）。编码时也会把源的四项色彩属性显式写给编码器；新版 ffmpeg 本来就会自动传递，显式写是给老构建兜底。
+`color_check`（默认开）比对 `color_primaries`/`color_transfer`/`color_space`/`color_range` 四项，以及 HDR10 母版信息（mastering display / content light level）、HDR10+、Dolby Vision RPU 是否还在。这项不能交给 VMAF：元数据丢了但像素值不变时 VMAF 照样打 99 分，播放器却会把 BT.2020/PQ 的片子按 SDR 显示，画面发灰——那不是"视觉无损"。源本身没标的项不作要求（编码器补默认值不算退化）；源自己标了但源或目标像素格式根本装不下的项（如 4:2:0 上的 `gbr` RGB 矩阵）也不作要求，编码时会清掉并告警。编码时也会把源的四项色彩属性显式写给编码器；新版 ffmpeg 本来就会自动传递，显式写是给老构建兜底。
 
 `keep_failed_output = true` 可以在校验没过时把产物留成 `<源文件名>.failed.mkv` 而不是直接删掉——几小时的编码结果值得先自己看一眼再决定。原文件始终不动；这个名字已被占用时不覆盖，仍然丢弃产物。被中断（Ctrl+C）时不会留 `.failed`，那不是校验失败。
 

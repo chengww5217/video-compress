@@ -895,11 +895,46 @@ class IntegrationTests(unittest.TestCase):
                       "the user's own comment must not be destroyed")
         self.assertIn("vcompress-v1", comment)
 
-    def pix_fmt(self, path):
-        ff = Tools({"ffmpeg": "", "ffprobe": ""}).ffprobe
+    def test_t_rgb_matrix_on_subsampled_source_does_not_break_encoding(self):
+        """yuvj420p 上标 gbr：AV1 identity 矩阵只能 4:4:4，不清理会打不开编码器。"""
+        box = Path(tempfile.mkdtemp(prefix="vc_gbr_", dir=self.root))
+        cfg = box / "config.toml"
+        cfg.write_text(INTEGRATION_CONFIG.replace("{root}", box.as_posix()),
+                       encoding="utf-8")
+        ff = Tools({"ffmpeg": "", "ffprobe": ""}).ffmpeg
+        src = box / "gbr420.mp4"
+        subprocess.run(
+            [ff, "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc2=duration=3:size=320x180:rate=15",
+             "-vf", "setparams=colorspace=gbr",
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12",
+             "-pix_fmt", "yuvj420p", str(src)],
+            check=True, capture_output=True, timeout=180,
+        )
+        self.assertEqual(self.stream_field(src, "color_space"), "gbr",
+                         "fixture does not carry the gbr matrix tag")
+
         r = subprocess.run(
-            [ff, "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=pix_fmt", "-of", "csv=p=0", str(path)],
+            [sys.executable, "-m", "vcompress", str(src), "--config", str(cfg),
+             "--no-adaptive"],
+            cwd=str(helpers.ROOT), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=600,
+        )
+        out = box / "gbr420.av1.mkv"
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(out.exists(), r.stdout)
+        self.assertIn("RGB 矩阵", r.stdout)
+        self.assertEqual(self.stream_field(out, "color_space"), "unknown")
+        self.assertEqual(self.stream_field(out, "color_range"), "pc")
+
+    def pix_fmt(self, path):
+        return self.stream_field(path, "pix_fmt")
+
+    def stream_field(self, path, field):
+        fp = Tools({"ffmpeg": "", "ffprobe": ""}).ffprobe
+        r = subprocess.run(
+            [fp, "-v", "error", "-select_streams", "v:0", "-show_entries",
+             f"stream={field}", "-of", "csv=p=0", str(path)],
             capture_output=True, text=True, timeout=60, check=True)
         return r.stdout.strip()
 

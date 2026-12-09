@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import unittest
 from pathlib import Path
 
-from helpers import make_cfg
+from helpers import make_cfg, make_info
 
 from vcompress import encode, proc
 
@@ -74,6 +74,84 @@ class FractionalCrfTests(unittest.TestCase):
         cfg = self.av1(extra="-svtav1-params tune=0")
         encode.video_args(cfg, 35.75)
         self.assertEqual(cfg["extra"], "-svtav1-params tune=0")
+
+class ColorArgsTests(unittest.TestCase):
+    """源色彩属性要照写，但 gbr 这个名字和 4:2:0 上的 identity 矩阵都不能硬写。"""
+
+    def info(self, **kw):
+        return make_info(**kw)
+
+    def test_plain_metadata_is_forwarded(self):
+        args = encode.color_args(self.info(
+            color_primaries="bt2020", color_transfer="smpte2084",
+            color_space="bt2020nc", color_range="tv"))
+        self.assertEqual(args, [
+            "-color_primaries", "bt2020",
+            "-color_trc", "smpte2084",
+            "-colorspace", "bt2020nc",
+            "-color_range", "tv",
+        ])
+
+    def test_gbr_is_spelled_rgb_on_the_command_line(self):
+        """ffprobe 报 gbr，-colorspace 的枚举名却是 rgb。"""
+        args = encode.color_args(self.info(color_space="gbr",
+                                           pix_fmt="gbrp10le"))
+        self.assertEqual(args[args.index("-colorspace") + 1], "rgb")
+
+    def test_gbr_is_dropped_when_the_output_is_subsampled(self):
+        """AV1 的 identity 矩阵只允许 4:4:4，4:2:0 硬写会让编码器拒绝。"""
+        args = encode.color_args(self.info(color_space="gbr",
+                                           color_range="pc",
+                                           pix_fmt="yuvj420p"),
+                                 {"pix_fmt": "yuv420p10le"})
+        self.assertNotIn("-colorspace", args)
+        # 其余能保留的属性照旧
+        self.assertEqual(args[args.index("-color_range") + 1], "pc")
+
+    def test_gbr_is_dropped_when_the_source_is_subsampled(self):
+        """源标记本身是非法的，就算目标用户指定成 4:4:4 也不能照搬。"""
+        args = encode.color_args(self.info(color_space="gbr",
+                                           pix_fmt="yuvj420p"),
+                                 {"pix_fmt": "gbrp10le"})
+        self.assertNotIn("-colorspace", args)
+
+    def test_gbr_is_kept_when_both_sides_are_444(self):
+        args = encode.color_args(self.info(color_space="gbr",
+                                           pix_fmt="yuvj444p"),
+                                 {"pix_fmt": "yuvj444p"})
+        self.assertEqual(args[args.index("-colorspace") + 1], "rgb")
+
+    def test_other_matrix_values_are_untouched(self):
+        args = encode.color_args(self.info(color_space="bt709"),
+                                 {"pix_fmt": "yuv420p10le"})
+        self.assertEqual(args[args.index("-colorspace") + 1], "bt709")
+
+    def test_fix_adds_the_filter_only_when_needed(self):
+        cfg = make_cfg()["encode"]["av1"]
+        fixed = encode.fix_color_matrix(
+            dict(cfg, pix_fmt="yuv420p10le"),
+            self.info(color_space="gbr", pix_fmt="yuvj420p"), None)
+        self.assertIn("-vf", encode.video_args(fixed, 30))
+
+        untouched = encode.fix_color_matrix(
+            dict(cfg, pix_fmt="gbrp10le"),
+            self.info(color_space="gbr", pix_fmt="gbrp10le"), None)
+        self.assertNotIn("-vf", encode.video_args(untouched, 30))
+
+    def test_fix_clears_even_if_the_output_can_carry_identity(self):
+        """源是 4:2:0 上的坏标记，不能因为目标指定了 4:4:4 就把它洗白。"""
+        cfg = make_cfg()["encode"]["av1"]
+        fixed = encode.fix_color_matrix(
+            dict(cfg, pix_fmt="gbrp10le"),
+            self.info(color_space="gbr", pix_fmt="yuvj420p"), None)
+        self.assertIn("-vf", encode.video_args(fixed, 30))
+
+    def test_fix_does_not_mutate_the_input(self):
+        cfg = dict(make_cfg()["encode"]["av1"], pix_fmt="yuv420p10le")
+        encode.fix_color_matrix(
+            cfg, self.info(color_space="gbr", pix_fmt="yuvj420p"), None)
+        self.assertNotIn("vf", cfg)
+
 
 class VideoArgsTests(unittest.TestCase):
     def setUp(self):

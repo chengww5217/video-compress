@@ -62,6 +62,27 @@ class CheckColorTests(unittest.TestCase):
         ok, msg = check_color(orig, out, self.cfg)
         self.assertTrue(ok, msg)
 
+    def test_rgb_matrix_on_subsampled_source_is_not_required(self):
+        """yuvj420p 上标 gbr 本来就不合法，AV1 4:2:0 也装不下，清掉不算退化。"""
+        orig = make_info(color_space="gbr", pix_fmt="yuvj420p")
+        out = make_info(color_space="", pix_fmt="yuv420p10le")
+        ok, msg = check_color(orig, out, self.cfg)
+        self.assertTrue(ok, msg)
+
+    def test_rgb_matrix_on_a_format_that_can_carry_it_is_still_required(self):
+        orig = make_info(color_space="gbr", pix_fmt="gbrp10le")
+        out = make_info(color_space="", pix_fmt="gbrp10le")
+        ok, msg = check_color(orig, out, self.cfg)
+        self.assertFalse(ok)
+        self.assertIn("matrix gbr -> 未标注", msg)
+
+    def test_rgb_matrix_is_not_required_when_the_output_cannot_carry_it(self):
+        """源是 4:4:4、编码器只吃 4:2:0 时 identity 也无处安放。"""
+        orig = make_info(color_space="gbr", pix_fmt="gbrp10le")
+        out = make_info(color_space="", pix_fmt="yuv420p10le")
+        ok, msg = check_color(orig, out, self.cfg)
+        self.assertTrue(ok, msg)
+
     def test_can_be_disabled(self):
         self.cfg["verify"]["color_check"] = False
         out = self.hdr_info(color_transfer="", hdr_metadata=[])

@@ -96,6 +96,9 @@ def video_args(encoder_cfg: dict, crf) -> list:
     pix_fmt = encoder_cfg.get("pix_fmt")
     if pix_fmt:
         args += ["-pix_fmt", pix_fmt]
+    vf = encoder_cfg.get("vf")
+    if vf:
+        args += ["-vf", vf]
     if extra:
         args.extend(shlex.split(extra))
     return args
@@ -132,23 +135,85 @@ def merge_comment(original: str, marker: str) -> str:
     return f"{original} | {marker}"
 
 
-def color_args(info) -> list:
+# ------------------------------------------------------------------ 色彩
+
+# ffprobe 把 AVCOL_SPC_RGB 叫 "gbr"（av_color_space_name 的名字），而 ffmpeg
+# 命令行 -colorspace 的枚举名是 "rgb"；照抄前者会在打开编码器时直接失败：
+#   Unable to parse "colorspace" option value "gbr"
+RGB_MATRIX = "gbr"
+
+
+def identity_matrix_allowed(pix_fmt: str) -> bool:
+    """identity 矩阵（RGB）是否可能装进这个像素格式。
+
+    规范要求 matrix_coefficients=0 时不能有色度抽样，也就是只能 4:4:4/RGB
+    （AV1 和 HEVC 都是这条规则）。libsvtav1 对 4:2:0 会直接拒绝：
+    "Identity matrix (matrix_coefficient = 0) may be used only with 4:4:4
+    color format."
+    """
+    fmt = (pix_fmt or "").lower()
+    return fmt.startswith(("gbr", "yuv444", "yuva444", "yuvj444", "rgb", "bgr"))
+
+
+def color_args(info, encoder_cfg: dict = None) -> list:
     """把源的色彩属性显式写给编码器。
 
     新一点的 ffmpeg 会自动把这些属性从解码器传到编码器（本机 ffmpeg 9 实测
     四项和 HDR10 母版信息都能自动带过去），但这依赖构建版本，而丢了它们的后果
     是 HDR 片源被当成 SDR 播——画面数值一模一样，VMAF 测不出来。显式写一遍是
     零成本的保险；源没标的项不写，免得凭空造出错误的标记。
+
+    两种 RGB 矩阵例外：ffprobe 报的 "gbr" 不是命令行认的名字，要写成 "rgb"；
+    而 4:2:0/4:2:2 根本装不下 identity 矩阵，写进去只会让编码器拒绝。只有源
+    和目标都是 4:4:4/RGB 时才写；源标记本身非法（4:2:0 上的 gbr）或目标装不下
+    都交给 fix_color_matrix() 在帧上清掉。
     """
+    cfg = encoder_cfg or {}
+    src_pix_fmt = getattr(info, "pix_fmt", "")
+    pix_fmt = cfg.get("pix_fmt") or src_pix_fmt
     args = []
     for attr, flag in (("color_primaries", "-color_primaries"),
                        ("color_transfer", "-color_trc"),
                        ("color_space", "-colorspace"),
                        ("color_range", "-color_range")):
         value = getattr(info, attr, "") or ""
-        if value:
-            args += [flag, value]
+        if not value:
+            continue
+        if attr == "color_space" and value == RGB_MATRIX:
+            if not (identity_matrix_allowed(src_pix_fmt)
+                    and identity_matrix_allowed(pix_fmt)):
+                continue
+            value = "rgb"
+        args += [flag, value]
     return args
+
+
+def fix_color_matrix(encoder_cfg: dict, info, log=None) -> dict:
+    """清掉源里 4:2:0/4:2:2 装不下的 RGB 矩阵标记。
+
+    有些源会把 color_space 标成 gbr（RGB 矩阵）却存成 yuvj420p。ffmpeg 的
+    滤镜图会把这个标记一路协商到编码器，只在命令行上不写 -colorspace 不够：
+    libsvtav1 仍会收到 identity 矩阵并在打开编码器时失败，自适应搜索的样本
+    编码也会以同样的方式失败。用 setparams 在帧上改成「未标注」是唯一还能
+    保住其余色彩属性的做法；源和目标都是 RGB/4:4:4 时才不动它。
+
+    源被标成 4:2:0 时标记本身非法，就算用户把输出指定成 4:4:4 也不能照搬——
+    那等于凭空造一个 identity 矩阵。
+    """
+    src_pix_fmt = getattr(info, "pix_fmt", "")
+    dst_pix_fmt = encoder_cfg.get("pix_fmt") or src_pix_fmt
+    if (getattr(info, "color_space", "") != RGB_MATRIX
+            or (identity_matrix_allowed(src_pix_fmt)
+                and identity_matrix_allowed(dst_pix_fmt))):
+        return encoder_cfg
+    cfg = dict(encoder_cfg)
+    cfg["vf"] = "setparams=colorspace=unknown"
+    if log:
+        log.warning(
+            f"源标记的 RGB 矩阵（gbr）无法保留（{src_pix_fmt or '源像素格式'}"
+            f" -> {dst_pix_fmt or '目标像素格式'}，identity 矩阵只允许 "
+            f"4:4:4），产物按未标注处理")
+    return cfg
 
 
 def container_maps_and_tail(container: str) -> tuple:
