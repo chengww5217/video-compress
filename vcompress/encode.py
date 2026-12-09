@@ -241,17 +241,28 @@ def build_cmd(ffmpeg: str, src: Path, dst: Path, encoder_cfg: dict,
               rate: str = "") -> list:
     container = dst.suffix.lower()
     maps, tail = container_maps_and_tail(container)
+    # 显式 CFR。VFR/混合帧率片源不指定的话，ffmpeg 按容器标称帧率输出，
+    # 高帧率段会被悄悄抽帧（实测 30fps 段压完只剩 24.75fps）。按探测出的
+    # 目标帧率做 CFR：低帧率段补重复帧，少量高帧段按配置丢弃。
+    #
+    # 用 fps 滤镜而不是输出侧 -r：VMAF 抽样也是
+    # fps=fps=<rate>:start_time=0（见 vmaf.segment_cmd），两者必须锚在
+    # 同一条全局网格上。源 PTS 在 GOP 边界回跳时，-r 和 fps 滤镜会丢不同
+    # 的帧，产物和参考整体错开一帧，VMAF 从 95+ 掉到 40+。fps 滤镜同样会
+    # 用重复帧补齐源开头的空洞，check_basic 的时长口径不变。
+    encode_cfg = encoder_cfg
+    if rate:
+        encode_cfg = dict(encoder_cfg)
+        fps_filter = f"fps=fps={rate}:start_time=0"
+        vf = encode_cfg.get("vf")
+        encode_cfg["vf"] = f"{vf},{fps_filter}" if vf else fps_filter
     return [
         ffmpeg, "-hide_banner", "-y",
         "-i", str(src),
         *maps,
         "-map_metadata", "0",
         "-map_chapters", "0",
-        *video_args(encoder_cfg, crf),
-        # 显式 CFR。VFR/混合帧率片源不指定的话，ffmpeg 按容器标称帧率输出，
-        # 高帧率段会被悄悄抽帧（实测 30fps 段压完只剩 24.75fps）。按探测出
-        # 的目标帧率做 CFR：低帧率段补重复帧，少量高帧段按配置丢弃。
-        *(["-r", rate] if rate else []),
+        *video_args(encode_cfg, crf),
         *(c_args or []),
         *a_args,
         *s_args,

@@ -219,12 +219,28 @@ class BuildCmdTests(unittest.TestCase):
         self.assertNotIn("0:t?", cmd)
 
     def test_explicit_rate_makes_the_output_cfr(self):
-        """VFR 片源必须显式给 -r，否则 ffmpeg 按标称帧率把高帧率段抽掉。"""
+        """VFR 片源必须显式 CFR，而且要和 VMAF 抽样用同一条 fps 网格。"""
         cmd = self.build("out.tmp.mkv", rate="30")
-        self.assertEqual(cmd[cmd.index("-r") + 1], "30")
+        self.assertNotIn("-r", cmd)
+        self.assertIn("fps=fps=30:start_time=0", cmd[cmd.index("-vf") + 1])
 
     def test_unknown_rate_does_not_invent_a_frame_rate(self):
-        self.assertNotIn("-r", self.build("out.tmp.mkv"))
+        cmd = self.build("out.tmp.mkv")
+        self.assertNotIn("-r", cmd)
+        if "-vf" in cmd:
+            self.assertNotIn("fps=fps=", cmd[cmd.index("-vf") + 1])
+
+    def test_rate_filter_merges_with_existing_vf(self):
+        """颜色保护已经写了 vf 时，fps 滤镜必须接在后面而不是覆盖它。"""
+        cfg = make_cfg()
+        cfg["encode"]["av1"]["vf"] = "setparams=colorspace=unknown"
+        cmd = encode.build_cmd(
+            "ffmpeg", Path("in.mp4"), Path("out.tmp.mkv"),
+            cfg["encode"]["av1"], 27, ["-c:a", "copy"], [], "vcompress-v1",
+            rate="30")
+        self.assertEqual(
+            cmd[cmd.index("-vf") + 1],
+            "setparams=colorspace=unknown,fps=fps=30:start_time=0")
 
 class ParseProgressTests(unittest.TestCase):
     def test_out_time_us_is_seconds(self):

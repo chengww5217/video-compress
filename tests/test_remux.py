@@ -279,7 +279,8 @@ class RemuxEntryTests(RemuxPipelineTestCase):
             run_encode=run_encode)
         self.assertEqual(outcome, pipeline.OK)
         joined = " ".join(seen["cmd"])
-        self.assertIn("-r 30", joined)
+        self.assertNotIn("-r 30", joined)
+        self.assertIn("fps=fps=30:start_time=0", joined)
         self.assertIn("keyint=150", joined)
 
     def test_unresolved_vfr_is_skipped_instead_of_reencoded(self):

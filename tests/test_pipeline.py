@@ -101,7 +101,7 @@ class HappyPathTests(PipelineTestCase):
         self.assertEqual(ctx.stats.saved_bytes, 600)
 
     def test_vfr_source_is_encoded_at_the_target_rate(self):
-        """混合帧率片源不显式 -r，30fps 段会被 ffmpeg 按 24.75 抽掉。"""
+        """混合帧率片源不显式 CFR，30fps 段会被 ffmpeg 按 24.75 抽掉。"""
         self.info = make_info(path=self.src, size=1000, duration=10.0,
                               fps=24.75, avg_fps=27.85, vfr=True,
                               vfr_max_fps=30.0, vfr_drop_ratio=0.0,
@@ -114,7 +114,9 @@ class HappyPathTests(PipelineTestCase):
 
         _ctx, outcome = self.run_one(run_encode)
         self.assertEqual(outcome, pipeline.OK)
-        self.assertEqual(seen["cmd"][seen["cmd"].index("-r") + 1], "30")
+        self.assertNotIn("-r", seen["cmd"])
+        self.assertIn("fps=fps=30:start_time=0",
+                      seen["cmd"][seen["cmd"].index("-vf") + 1])
         rec = self.store.last(self.src)
         self.assertEqual(rec["target_fps"], 30.0)
         self.assertEqual(rec["vfr_max_fps"], 30.0)
