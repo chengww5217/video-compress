@@ -128,6 +128,25 @@ class CheckBasicTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("时长", msg)
 
+    def test_positive_video_start_is_padded_not_a_mismatch(self):
+        """剪切产物音频从 0 开始、视频晚 6s：CFR 编码会用静帧补齐开头。"""
+        orig = make_info(duration=606.0, video_duration=600.0,
+                         video_start=6.0)
+        out = make_info(video_codec="av1", duration=606.0,
+                        video_duration=606.0)
+        ok, msg = check_basic(orig, out, self.cfg)
+        self.assertTrue(ok, msg)
+
+    def test_positive_video_start_still_catches_truncation(self):
+        """补偏移不能把真正的视频轨截短放过去。"""
+        orig = make_info(duration=606.0, video_duration=600.0,
+                         video_start=6.0)
+        out = make_info(video_codec="av1", duration=606.0,
+                        video_duration=598.4)
+        ok, msg = check_basic(orig, out, self.cfg)
+        self.assertFalse(ok)
+        self.assertIn("时长", msg)
+
     def test_missing_video_stream_fails(self):
         out = make_info(video_codec="", duration=600.0)
         ok, msg = check_basic(self.orig, out, self.cfg)

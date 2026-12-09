@@ -288,6 +288,12 @@ def check_basic(orig_info, out_info, cfg):
     if orig_info.video_duration > 0 and out_info.video_duration > 0:
         orig_duration = orig_info.video_duration
         out_duration = out_info.video_duration
+        # 源视频轨不是从 0 开始（剪切工具按音频切、视频首帧落在几秒后）：
+        # ffmpeg 做 CFR 时用重复首帧填满了 [0, start) 这段，产物视频轨时长
+        # = 源视频内容时长 + start。不补上这个偏移，差值恰好等于 start，
+        # 会把正常产物判成时长不符。负 start（mp4 edit list 裁掉开头）不能
+        # 加，否则会重现原来的误判。
+        orig_duration += max(0.0, orig_info.video_start)
     if orig_duration > 0 and out_duration > 0:
         diff = abs(orig_duration - out_duration)
         if diff > max_diff:

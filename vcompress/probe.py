@@ -120,6 +120,10 @@ class VideoInfo:
     # mkv 容器时长按「最晚结束 - 最早开始」计算，会把裁掉的开头又加回来；
     # 视频轨时长才是编码真正处理的内容长度（见 verify.check_basic）。
     video_duration: float = 0.0
+    # 视频轨的起始时间戳（秒）。剪切产物可能音频从 0 开始、视频首帧在
+    # 几秒之后；ffmpeg 做 CFR 时用重复首帧补齐了这段空洞，产物的视频轨
+    # 时长会包含这个偏移（见 verify.check_basic）。
+    video_start: float = 0.0
     size: int = 0
     pix_fmt: str = ""
     field_order: str = ""
@@ -594,6 +598,7 @@ def probe(tools: Tools, path: Path,
         to_float(vstream.get("duration"))
     info.video_duration = to_float(vstream.get("duration")) or \
         _tag_duration(vstream)
+    info.video_start = to_float(vstream.get("start_time"))
     info.size = to_int(fmt.get("size"), default=0) or _file_size(path)
     tags = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
     info.comment = str(tags.get("comment") or tags.get("description") or "")

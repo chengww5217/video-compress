@@ -507,6 +507,13 @@ class ProbeTargetRateTests(unittest.TestCase):
         info = self.run_probe(data)
         self.assertEqual(info.video_duration, 0.0)
 
+    def test_video_track_start_time_is_captured(self):
+        """剪切产物视频首帧可能晚于音频；校验时长时要把这个偏移算回来。"""
+        data = self.stream("30", "30")
+        data["streams"][0]["start_time"] = "5.891000"
+        info = self.run_probe(data)
+        self.assertAlmostEqual(info.video_start, 5.891, places=3)
+
     def test_unresolved_vfr_is_skipped_not_silently_dropped(self):
         info = self.run_probe(self.stream("99/4", "2477295/88943"),
                               "", rc=1)
